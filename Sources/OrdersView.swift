@@ -65,9 +65,49 @@ struct OrdersView: View {
         }
     }
 
+    /// 卡片顺序（用户 2026-11-28 的要求）：
+    /// 「按时间排列，最早下单的放在下面；如果有已经到货的就放在最上面，到货的也按时间排。」
+    /// 也就是：先「已到货」一组、再其余一组；两组内部都是**下单时间新的在上、旧的在下**。
+    private var sortedOrders: [Order] {
+        let list = activeOrders
+        let arrived = list.filter(isArrived).sorted(by: newerFirst)
+        let others = list.filter { !isArrived($0) }.sorted(by: newerFirst)
+        return arrived + others
+    }
+
+    /// 「已经到货」= 到了驿站/快递柜等人去取。
+    /// 最硬的信号是取件码；状态词兜住那些还没解析出码、但文案已经写「待取件 / 请上门自提」的单子。
+    /// 注意别把「待收货（还在路上）」算成到货 —— 那会让所有在途单都浮到上面。
+    private func isArrived(_ order: Order) -> Bool {
+        if !order.pickupCode.isEmpty { return true }
+        let raw = order.statusRaw
+        return raw.contains("待取件") || raw.contains("待自提") || raw.contains("请上门自提")
+            || raw.contains("已到站") || raw.contains("已送达") || raw.contains("快递柜")
+            || raw.contains("驿站")
+    }
+
+    private func newerFirst(_ a: Order, _ b: Order) -> Bool {
+        orderDate(a) > orderDate(b)
+    }
+
+    /// 下单时间字符串各家格式不一（`2026-11-14 16:56:38` / `2026/11/26 22:03`），认不出就往最旧排。
+    private func orderDate(_ order: Order) -> Date {
+        let s = order.orderTime
+            .replacingOccurrences(of: "/", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return .distantPast }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
+            f.dateFormat = fmt
+            if let d = f.date(from: s) { return d }
+        }
+        return .distantPast
+    }
+
     private var orderList: some View {
         List {
-            ForEach(activeOrders) { order in
+            ForEach(sortedOrders) { order in
                 OrderRow(order: order) { selected = order }
             }
         }

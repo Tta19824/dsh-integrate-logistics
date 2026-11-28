@@ -17,6 +17,7 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+      - path: Resources
     dependencies:
       - sdk: libsqlite3.tbd
     info:
@@ -40,8 +41,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abdd.orderpocket
         PRODUCT_NAME: OrderPocket
-        MARKETING_VERSION: 0.36.41
-        CURRENT_PROJECT_VERSION: 230
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: 0.36.42
+        CURRENT_PROJECT_VERSION: 232
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_BITCODE: NO
 
