@@ -568,7 +568,7 @@ struct LogisticsSheet: View {
             loading = false
             return
         }
-        guard let detail = await OrderClient.jdPCDetail(orderNo: order.orderNo, cookieHeader: pcCookie) else {
+        guard let detail = await OrderClient.jdPCDetail(orderNo: order.orderNo, cookieHeader: pcCookie, wait: 8) else {
             message = "没打开京东订单详情页"
             loading = false
             return
@@ -582,7 +582,7 @@ struct LogisticsSheet: View {
         guard detail.url.contains("details.jd.com") else {
             let host = URL(string: detail.url)?.host ?? "未知"
             let path = URL(string: detail.url)?.path ?? ""
-            message = "暂时读不到物流详情（详情页没打开：\(host)\(path)）"
+            message = "暂时读不到物流详情（详情页没打开：\(host)\(path)）\n\(detail.diag)"
             loading = false
             return
         }

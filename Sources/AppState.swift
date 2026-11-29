@@ -274,7 +274,7 @@ final class AppState: ObservableObject {
             for no in targets {
                 // 后台用单独的槽，别把用户正在看的详情页顶掉
                 guard let detail = await OrderClient.jdPCDetail(
-                    orderNo: no, cookieHeader: cookie, slot: "detail-jd-bg", wait: 16) else {
+                    orderNo: no, cookieHeader: cookie, slot: "detail-jd-bg", wait: 10) else {
                     failed += 1
                     continue
                 }

@@ -1179,10 +1179,13 @@ final class WebOrderFetcher: NSObject {
     private(set) var lastDetailImage = ""
     /// 详情页这次到底卡在哪：载入列表 / 扫到几个 PassKey / 点击是否命中 / 链接兜底 / 最终停在哪
     private(set) var lastDetailDiag = ""
+    /// 这一轮有没有真的点到「订单详情」——没点到就别再拿裸 URL 去撞一次（必被弹回列表）
+    private(set) var lastDetailClicked = false
 
     func jdPCDetailByClick(orderNo: String, cookieHeader: String,
                            slot: String = "detail-jd-bg", wait: Double = 16) async -> String {
         lastDetailImage = ""
+        lastDetailClicked = false
         var diag: [String] = []
         lastDetailDiag = ""
         guard let target = URL(string: "https://order.jd.com/center/list.action") else { return "ERR URL" }
@@ -1230,26 +1233,29 @@ final class WebOrderFetcher: NSObject {
             }
             // 有时页面把详情链接（带 PassKey）直接渲染在 DOM 里，只是没被点到。
             // 先扫一遍外链，命中就直接打开 —— 这条最省事也最稳。
-            if !triedPassKey, Date().timeIntervalSince(started) > 1.6 {
+            // 列表页是渲染出来的：PassKey 链接可能 2 秒才出现，也可能 5 秒才出现，
+            // 所以每轮都扫一次（以前只在 1.6 秒扫一次，扫空就再也不看了）。
+            if !triedPassKey,
+               let raw = (try? await wv.evaluateJavaScript(Self.jdPassKeyScanJS)) as? String,
+               let data = raw.data(using: .utf8),
+               let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]],
+               !arr.isEmpty {
                 triedPassKey = true
-                if let raw = (try? await wv.evaluateJavaScript(Self.jdPassKeyScanJS)) as? String,
-                   let data = raw.data(using: .utf8),
-                   let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]] {
-                    diag.append("扫到 PassKey \(arr.count) 个")
-                    let hit = arr.first { ($0["no"] ?? "") == orderNo } ?? (arr.count == 1 ? arr[0] : nil)
-                    if let u = hit?["url"], let detailURL = URL(string: u) {
-                        OrderClient.JdPCLinks.save([orderNo: u])
-                        var req2 = URLRequest(url: detailURL)
-                        req2.setValue(UserAgent.macOS, forHTTPHeaderField: "User-Agent")
-                        req2.setValue("https://order.jd.com/center/list.action", forHTTPHeaderField: "Referer")
-                        _ = await wv.load(req2)
-                    }
+                diag.append("扫到 PassKey \(arr.count) 个")
+                let hit = arr.first { ($0["no"] ?? "") == orderNo } ?? (arr.count == 1 ? arr[0] : nil)
+                if let u = hit?["url"], let detailURL = URL(string: u) {
+                    OrderClient.JdPCLinks.save([orderNo: u])
+                    var req2 = URLRequest(url: detailURL)
+                    req2.setValue(UserAgent.macOS, forHTTPHeaderField: "User-Agent")
+                    req2.setValue("https://order.jd.com/center/list.action", forHTTPHeaderField: "Referer")
+                    _ = await wv.load(req2)
                 }
             }
             if !clicked {
                 _ = try? await wv.evaluateJavaScript(Self.jdClearOverlayJS)
                 let ok = (try? await wv.evaluateJavaScript(Self.jdDetailClickJS(orderNo: orderNo))) as? String ?? "0"
                 clicked = ok.hasPrefix("OK") || ok.hasPrefix("HREF")
+                if clicked { lastDetailClicked = true }
                 diag.append("点击:" + ok)
             }
             // 点不动再退一步：直接把这张卡的详情链接拿去同标签打开
@@ -1298,19 +1304,33 @@ final class WebOrderFetcher: NSObject {
     /// 详情页的 PassKey 是列表页 JS 生成的，只存在于渲染后的 DOM 里，不在 HTTP 返回的 HTML 里。
     private static let jdPassKeyScanJS = #"""
     (function(){
-      var html = document.documentElement ? document.documentElement.outerHTML : '';
       var out = [];
-      var re = /details\.jd\.com\/normal\/item\.action\?orderid=(\d{8,25})[^"'\s<>]*/gi;
-      var m;
-      while ((m = re.exec(html)) !== null && out.length < 6) {
-        var u = m[0];
-        if (u.toLowerCase().indexOf('passkey=') < 0) continue;
-        if (u.indexOf('http') !== 0) { u = 'https://' + u; }
-        out.push({ no: m[1], url: u });
+      function push(u, no){
+        if (!u) return;
+        if (u.indexOf('//') === 0) { u = 'https:' + u; }
+        if (u.indexOf('http') !== 0) { u = 'https://' + u.replace(/^\/+/, ''); }
+        if (u.indexOf('details.jd.com') < 0) return;
+        if (u.toLowerCase().indexOf('passkey=') < 0) return;
+        for (var k = 0; k < out.length; k++) { if (out[k].url === u) return; }
+        if (out.length < 8) out.push({ no: no, url: u });
       }
+      var as = document.querySelectorAll('a[href]');
+      for (var i = 0; i < as.length; i++) {
+        var h = as[i].getAttribute('href') || '';
+        if (h.indexOf('details.jd.com') < 0) continue;
+        var m = /(?:orderid|orderId)=(\d{8,25})/.exec(h);
+        push(h, m ? m[1] : '');
+      }
+      if (out.length > 0) return JSON.stringify(out);
+      var html = document.documentElement ? document.documentElement.outerHTML : '';
+      var re = /details\.jd\.com\/normal\/item\.action\?orderid=(\d{8,25})[^"'\s<>]*/gi;
+      var mm;
+      while ((mm = re.exec(html)) !== null) { push(mm[0], mm[1]); }
       return JSON.stringify(out);
     })()
     """#
+
+    /// 
     /// 把 window.open / target=_blank 改成同标签跳转，否则 WKWebView 里点了没反应。
     private static let jdOpenHijackJS = #"""
     (function(){
@@ -1399,12 +1419,22 @@ final class WebOrderFetcher: NSObject {
           }
           if (!row) return 'ROW0';
           var cand = row.querySelectorAll('a,button,span,label,div');
-          var hit = null;
+          var hit = null, words = ['订单详情', '查看详情', '详情'];
           for (var k = 0; k < cand.length; k++) {
             var s2 = txt(cand[k]);
-            if (s2 === '订单详情' || s2 === '查看详情') { hit = cand[k]; break; }
+            for (var w = 0; w < words.length; w++) {
+              if (s2 === words[w]) { hit = cand[k]; break; }
+            }
+            if (hit) break;
           }
-          if (!hit) return 'BTN0|rowlen=' + rowLen;
+          if (!hit) {
+            var seen = [], rs = row.querySelectorAll('a,button,span');
+            for (var q = 0; q < rs.length && seen.length < 6; q++) {
+              var s3 = txt(rs[q]);
+              if (s3.length > 0 && s3.length <= 6 && seen.indexOf(s3) < 0) seen.push(s3);
+            }
+            return 'BTN0|rowlen=' + rowLen + '|' + seen.join(',');
+          }
           try { hit.scrollIntoView({block: 'center'}); } catch (x) {}
           var href = hit.tagName === 'A' ? (hit.getAttribute('href') || '') : '';
           if (href.indexOf('details.jd.com') >= 0) { location.href = href; return 'HREF|' + href.slice(0, 50); }
