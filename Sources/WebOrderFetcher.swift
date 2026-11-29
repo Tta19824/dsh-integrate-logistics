@@ -1265,6 +1265,15 @@ final class WebOrderFetcher: NSObject {
                 diag.append("链接兜底")
             }
         }
+        // 点不进去时把「那一行」的 HTML 带回诊断里 —— 有这段就能看到按钮到底是 <a>、
+        // 是 <div onclick>，还是被套在别的控件里，不用再靠猜。
+        if let rowHTML = (try? await wv.evaluateJavaScript("(window.__dshJdRow||'')")) as? String,
+           !rowHTML.isEmpty {
+            let flat = rowHTML
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\t", with: " ")
+            diag.append("行HTML:" + String(flat.prefix(320)))
+        }
         lastDetailDiag = diag.joined(separator: "·") + "·停在 \(lastHref)"
         return "ERR 没跳进详情页（正文 \(lastText.count) 字，当前 \(lastHref)）"
     }
@@ -1447,6 +1456,16 @@ final class WebOrderFetcher: NSObject {
               }
               p = p.parentElement;
             }
+            // 有的控件是 <a href="javascript:;"> 或 div，点击逻辑挂在 onclick 上，
+            // 合成事件在某些实现里会被 isTrusted 过滤掉 —— 直接把 onclick 调一遍最保险。
+            var q = btn, ocHit = '';
+            for (var d2 = 0; d2 < 5 && q; d2++) {
+              if (typeof q.onclick === 'function') {
+                try { q.onclick(); ocHit = 'OC' + d2; break; } catch (x) {}
+              }
+              q = q.parentElement;
+            }
+            if (ocHit) return pfx + tagName + '|' + ocHit + '|' + (href ? href.slice(0, 60) : 'nohref') + '|rowlen=' + rowLen;
             fire(btn);
             return pfx + tagName + '|CLICK|' + (href ? href.slice(0, 60) : 'nohref') + '|rowlen=' + rowLen;
           }
@@ -1463,7 +1482,14 @@ final class WebOrderFetcher: NSObject {
               var b = hitWord(nodes[i]);
               if (b && s1.length < bestLen) { bestLen = s1.length; bestBtn = b; }
             }
-            if (bestBtn) return go(bestBtn, bestLen, 'BTN2', f);
+            if (bestBtn) {
+              try {
+                var rw = bestBtn;
+                for (var d3 = 0; d3 < 5 && rw && !(rw.innerText || '').includes(no); d3++) { rw = rw.parentElement; }
+                if (rw) { window.__dshJdRow = ((rw.outerHTML || '') + '').slice(0, 700); }
+              } catch (x) {}
+              return go(bestBtn, bestLen, 'BTN2', f);
+            }
             if (row) {
               var hit = hitWord(row);
               if (hit) return go(hit, rowLen, 'BTN1', f);
