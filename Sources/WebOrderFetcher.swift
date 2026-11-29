@@ -1339,7 +1339,7 @@ final class WebOrderFetcher: NSObject {
               var oc = dl.getAttribute('onclick') || '';
               if (!oc && typeof dl.onclick === 'function') { oc = String(dl.onclick); }
               var dh = dl.getAttribute('data-href') || dl.getAttribute('data-url') || '';
-              src = 'SRC[' + oc.replace(/\s+/g, ' ').slice(0, 220) + '] DH[' + dh.slice(0, 80) + ']';
+              src = 'SRC[' + oc.replace(/\\s+/g, ' ').slice(0, 220) + '] DH[' + dh.slice(0, 80) + ']';
             }
           } catch (x) {}
           // 页面上抓到的接口响应里如果自带 PassKey / 详情地址，就省事了
@@ -1350,8 +1350,8 @@ final class WebOrderFetcher: NSObject {
               var b = (arr[c] && (arr[c].b || arr[c].body)) || '';
               if (typeof b !== 'string') continue;
               if (b.indexOf(no) < 0) continue;
-              var m = /(?:passkey|PassKey)"?\s*[:=]\s*"?([A-Fa-f0-9]{16,64})/.exec(b);
-              var du = /(?:detailUrl|detail_url|orderDetailUrl)"\s*:\s*"([^"]{10,200})/.exec(b);
+              var m = /(?:passkey|PassKey)"?\\s*[:=]\\s*"?([A-Fa-f0-9]{16,64})/.exec(b);
+              var du = /(?:detailUrl|detail_url|orderDetailUrl)"\\s*:\\s*"([^"]{10,200})/.exec(b);
               if (m || du) { cap = 'CAP[' + (du ? du[1] : '') + '|' + (m ? m[1] : '') + ']'; break; }
             }
           } catch (x) {}
