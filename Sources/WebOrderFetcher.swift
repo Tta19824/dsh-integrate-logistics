@@ -1330,6 +1330,31 @@ final class WebOrderFetcher: NSObject {
             var oc = typeof all[i].onclick === 'function' ? 1 : 0;
             out.push(all[i].tagName + '|cls=' + cls.slice(0, 40) + '|href=' + href.slice(0, 40) + '|oc=' + oc);
           }
+          // 关键：把 detailLink 那个元素的行内 onclick 源码 / 完整属性原样带回来 ——
+          // 有了它就能照着它的写法直接拼 URL，不必再「模拟点击」。
+          var src = '';
+          try {
+            var dl = document.querySelector('[class*="detailLink"],[class*="detail-link"]');
+            if (dl) {
+              var oc = dl.getAttribute('onclick') || '';
+              if (!oc && typeof dl.onclick === 'function') { oc = String(dl.onclick); }
+              var dh = dl.getAttribute('data-href') || dl.getAttribute('data-url') || '';
+              src = 'SRC[' + oc.replace(/\s+/g, ' ').slice(0, 220) + '] DH[' + dh.slice(0, 80) + ']';
+            }
+          } catch (x) {}
+          // 页面上抓到的接口响应里如果自带 PassKey / 详情地址，就省事了
+          var cap = '';
+          try {
+            var arr = window.__dshCap || [];
+            for (var c = 0; c < arr.length; c++) {
+              var b = (arr[c] && (arr[c].b || arr[c].body)) || '';
+              if (typeof b !== 'string') continue;
+              if (b.indexOf(no) < 0) continue;
+              var m = /(?:passkey|PassKey)"?\s*[:=]\s*"?([A-Fa-f0-9]{16,64})/.exec(b);
+              var du = /(?:detailUrl|detail_url|orderDetailUrl)"\s*:\s*"([^"]{10,200})/.exec(b);
+              if (m || du) { cap = 'CAP[' + (du ? du[1] : '') + '|' + (m ? m[1] : '') + ']'; break; }
+            }
+          } catch (x) {}
           var res = [];
           try {
             var es = performance.getEntriesByType('resource');
@@ -1338,7 +1363,7 @@ final class WebOrderFetcher: NSObject {
               if (/passkey|detail|orderdetail|getkey/i.test(u)) res.push(u.slice(0, 80));
             }
           } catch (x) {}
-          return 'BTNS[' + out.join(' ; ') + '] REQ[' + res.join(' ; ') + ']';
+          return 'BTNS[' + out.join(' ; ') + '] ' + src + ' ' + cap + ' REQ[' + res.join(' ; ') + ']';
         })()
         """
     }
@@ -1530,12 +1555,13 @@ final class WebOrderFetcher: NSObject {
                 p = p.parentElement;
               }
               if (!inRow) continue;
-              if (typeof el.onclick === 'function') {
-                try { el.onclick(); return 'LINK|OC0'; } catch (x) {}
-              }
+              // 顺序很重要：先 el.click()（浏览器会把行内 onclick 当成真正的点击处理函数去调，
+              // event 参数也齐全），再补指针/鼠标事件，最后才直接调 onclick（它会丢 event）。
               try { el.click(); } catch (x) {}
               fire(el);
-              return 'LINK|CLICK';
+              var hadOC = typeof el.onclick === 'function';
+              if (hadOC) { try { el.onclick(); } catch (x) {} }
+              return 'LINK|' + (hadOC ? 'CLICK+OC' : 'CLICK');
             }
             return '';
           }
@@ -1544,12 +1570,11 @@ final class WebOrderFetcher: NSObject {
             var links = doc.querySelectorAll('[class*="detailLink"],[class*="detail-link"]');
             if (!links.length) return '';
             var el = links[0];
-            if (typeof el.onclick === 'function') {
-              try { el.onclick(); return 'LINKX|OC0'; } catch (x) {}
-            }
             try { el.click(); } catch (x) {}
             fire(el);
-            return 'LINKX|CLICK';
+            var had2 = typeof el.onclick === 'function';
+            if (had2) { try { el.onclick(); } catch (x) {} }
+            return 'LINKX|' + (had2 ? 'CLICK+OC' : 'CLICK');
           }
           var list = docs();
           var report = [];
