@@ -258,7 +258,7 @@ final class WebOrderFetcher: NSObject {
         for (var j = 0; j < all.length && out.times.length < 160; j++) {
           var el = all[j];
           if (el.children.length > 2) continue;
-          var t = (el.textContent || "").replace(/\s+/g, " ").trim();
+          var t = (el.textContent || "").replace(/\\s+/g, " ").trim();
           if (t.length < 8 || t.length > 40) continue;
           var m = t.match(/\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}/);
           if (!m) continue;
@@ -1421,62 +1421,70 @@ final class WebOrderFetcher: NSObject {
             }
             return null;
           }
-          // 策略一（首选）：找一个「同时含订单号和按钮文字」的最小容器 —— 表格行里订单号在
-          // 左格、按钮在右格，只按「含订单号的最短容器」会选中左格，永远找不到按钮。
-          var nodes = document.querySelectorAll('div,li,tr,section,tbody,table');
-          var bestBtn = null, bestLen = 1e9;
-          for (var i = 0; i < nodes.length; i++) {
-            var s1 = txt(nodes[i]);
-            if (s1.indexOf(no) < 0) continue;
-            var b = hitWord(nodes[i]);
-            if (!b) continue;
-            if (s1.length < bestLen) { bestLen = s1.length; bestBtn = b; }
+          // 京东有些页面把订单列表放在 iframe 里，只查顶层 document 会「什么都找不到」。
+          function docs(){
+            var out = [document];
+            var fs = document.querySelectorAll('iframe');
+            for (var i = 0; i < fs.length && out.length < 4; i++) {
+              try { if (fs[i].contentDocument && fs[i].contentDocument.body) out.push(fs[i].contentDocument); } catch (x) {}
+            }
+            return out;
           }
-          function go(btn, rowLen, tagName){
+          function go(btn, rowLen, tagName, frame){
             try { btn.scrollIntoView({block: 'center'}); } catch (x) {}
+            var pfx = frame > 0 ? 'F' + frame + '|' : '';
             var href = btn.tagName === 'A' ? (btn.getAttribute('href') || '') : '';
             if (href.indexOf('details.jd.com') >= 0 || href.indexOf('item.action') >= 0) {
               location.href = href;
-              return tagName + '|HREF|' + href.slice(0, 60);
+              return pfx + tagName + '|HREF|' + href.slice(0, 60);
             }
             var p = btn.parentElement;
             for (var d = 0; d < 4 && p; d++) {
               var ph = p.tagName === 'A' ? (p.getAttribute('href') || '') : '';
               if (ph.indexOf('details.jd.com') >= 0 || ph.indexOf('item.action') >= 0) {
                 location.href = ph;
-                return tagName + '|PHREF|' + ph.slice(0, 60);
+                return pfx + tagName + '|PHREF|' + ph.slice(0, 60);
               }
               p = p.parentElement;
             }
             fire(btn);
-            return tagName + '|CLICK|' + (href ? href.slice(0, 60) : 'nohref') + '|rowlen=' + rowLen;
+            return pfx + tagName + '|CLICK|' + (href ? href.slice(0, 60) : 'nohref') + '|rowlen=' + rowLen;
           }
-          if (bestBtn) return go(bestBtn, bestLen, 'BTN2');
-
-          // 策略二：退回「含订单号的最短容器」再找按钮
-          var row = null, rowLen = 1e9;
-          for (var j = 0; j < nodes.length; j++) {
-            var s2 = txt(nodes[j]);
-            if (s2.indexOf(no) < 0) continue;
-            if (s2.length > 0 && s2.length < rowLen) { rowLen = s2.length; row = nodes[j]; }
+          var list = docs();
+          var report = [];
+          for (var f = 0; f < list.length; f++) {
+            var doc = list[f];
+            var nodes = doc.querySelectorAll('div,li,tr,section,tbody,table');
+            var bestBtn = null, bestLen = 1e9, row = null, rowLen = 1e9;
+            for (var i = 0; i < nodes.length; i++) {
+              var s1 = txt(nodes[i]);
+              if (s1.indexOf(no) < 0) continue;
+              if (s1.length > 0 && s1.length < rowLen) { rowLen = s1.length; row = nodes[i]; }
+              var b = hitWord(nodes[i]);
+              if (b && s1.length < bestLen) { bestLen = s1.length; bestBtn = b; }
+            }
+            if (bestBtn) return go(bestBtn, bestLen, 'BTN2', f);
+            if (row) {
+              var hit = hitWord(row);
+              if (hit) return go(hit, rowLen, 'BTN1', f);
+              var seen = [], rs = row.querySelectorAll('a,button,span');
+              for (var q = 0; q < rs.length && seen.length < 8; q++) {
+                var s3 = txt(rs[q]);
+                if (s3.length > 0 && s3.length <= 8 && seen.indexOf(s3) < 0) seen.push(s3);
+              }
+              var hrefs = [];
+              var aa = row.querySelectorAll('a[href]');
+              for (var r = 0; r < aa.length && hrefs.length < 3; r++) {
+                var hh = aa[r].getAttribute('href') || '';
+                if (hh && hh.indexOf('javascript') < 0) hrefs.push(hh.slice(0, 40));
+              }
+              report.push('F' + f + '|rowlen=' + rowLen + '|words=' + seen.join(',') + '|hrefs=' + hrefs.join(','));
+            } else {
+              var has = ((doc.body ? doc.body.innerText : '') + '').indexOf('订单详情') >= 0;
+              report.push('F' + f + '|no=' + no + '|has详情=' + (has ? 1 : 0));
+            }
           }
-          if (!row) return 'ROW0';
-          var hit = hitWord(row);
-          if (hit) return go(hit, rowLen, 'BTN1');
-
-          // 策略三：什么都没找到 —— 把这行的结构报回去，便于判断该点哪里
-          var seen = [], rs = row.querySelectorAll('a,button,span');
-          for (var q = 0; q < rs.length && seen.length < 8; q++) {
-            var s3 = txt(rs[q]);
-            if (s3.length > 0 && s3.length <= 8 && seen.indexOf(s3) < 0) seen.push(s3);
-          }
-          var hrefs = [];
-          var aa = row.querySelectorAll('a[href]');
-          for (var r = 0; r < aa.length && hrefs.length < 3; r++) {
-            var hh = aa[r].getAttribute('href') || '';
-            if (hh && hh.indexOf('javascript') < 0) hrefs.push(hh.slice(0, 40));
-          }
-          return 'BTN0|rowlen=' + rowLen + '|words=' + seen.join(',') + '|hrefs=' + hrefs.join(',');
+          return 'BTN0|' + report.join(' || ');
         })()
         """
     }

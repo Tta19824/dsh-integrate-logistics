@@ -569,7 +569,8 @@ struct LogisticsSheet: View {
             return
         }
         guard let detail = await OrderClient.jdPCDetail(orderNo: order.orderNo, cookieHeader: pcCookie, wait: 8) else {
-            message = "没打开京东订单详情页"
+            let why = await WebOrderFetcher.shared.lastDetailDiag
+            message = "没打开京东订单详情页\n\(why)"
             loading = false
             return
         }
