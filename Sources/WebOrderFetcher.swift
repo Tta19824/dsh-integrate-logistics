@@ -1253,18 +1253,31 @@ final class WebOrderFetcher: NSObject {
     }
 
     /// 详情页上的商品主图：取第一张 360buyimg 且宽度够大的，跳过图标/logo/占位。
+    /// 详情页上的商品主图。details.jd.com 那页信息齐全，但页面上也混着「桌面版」「logo」这类小图标，
+    /// 所以先按京东自己的商品图容器找，找不到再退「最大的那张」（宽度 ≥120 才认）。
     private static let jdDetailImageJS = #"""
     (function(){
+      function pick(el){
+        if (!el) return '';
+        var im = el.tagName === 'IMG' ? el : el.querySelector('img');
+        if (!im) return '';
+        return im.currentSrc || im.getAttribute('data-lazy-img') || im.getAttribute('data-src') || im.getAttribute('src') || '';
+      }
+      var sels = ['#product-img img', '#productImg img', '.product-img img', '.item-info img', '.p-img img', '#initBundleInfo img', '.left-img img'];
+      for (var i = 0; i < sels.length; i++) {
+        var u = pick(document.querySelector(sels[i]));
+        if (u && u.indexOf('360buyimg.com') >= 0) return u;
+      }
       var imgs = document.querySelectorAll('img');
       var best = '', bestW = 0;
-      for (var i = 0; i < imgs.length; i++) {
-        var im = imgs[i];
-        var s = im.currentSrc || im.getAttribute('data-lazy-img') || im.getAttribute('data-src') || im.getAttribute('src') || '';
+      for (var j = 0; j < imgs.length; j++) {
+        var im2 = imgs[j];
+        var s = im2.currentSrc || im2.getAttribute('data-lazy-img') || im2.getAttribute('data-src') || im2.getAttribute('src') || '';
         if (!s || s.indexOf('360buyimg.com') < 0) continue;
         var l = s.toLowerCase();
         if (l.indexOf('icon') >= 0 || l.indexOf('logo') >= 0 || l.indexOf('blank') >= 0 || l.indexOf('sprite') >= 0) continue;
-        var w = im.naturalWidth || im.width || 0;
-        if (w < 60) continue;
+        var w = im2.naturalWidth || im2.width || 0;
+        if (w < 120) continue;
         if (w > bestW) { bestW = w; best = s; }
       }
       return best;

@@ -261,7 +261,8 @@ final class AppState: ObservableObject {
         // 待收货：要取件码 / 运单号 / 轨迹；待发货：多半只要一张真商品图（列表页给的是京东占位图）
         let active = orders.filter { $0.platform == .jd && ($0.status == .shipped || $0.status == .paid) }
         let needPickup = active.filter { $0.status == .shipped }.prefix(limit).map { $0.orderNo }
-        let needImage = active.filter { $0.imageURL.isEmpty }.prefix(2).map { $0.orderNo }
+        let cachedNow = OrderStore.shared.cachedImages()
+        let needImage = active.filter { cachedNow[$0.orderNo] == nil }.prefix(2).map { $0.orderNo }
         var seen = Set<String>()
         let targets = (needPickup + needImage).filter { seen.insert($0).inserted }.prefix(limit + 2)
         guard !targets.isEmpty else { return }

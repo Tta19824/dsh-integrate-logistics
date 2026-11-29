@@ -151,10 +151,18 @@ final class OrderStore {
         }
     }
 
+/// 已知脏图：京东订单页页头那个「桌面版」红色图标（108×108、1544 字节）。
+    /// 0.36.46 及以前被当成商品图写进 image_cache，这里统一拦掉，别让它再显示。
+    private static let junkImageMarks = ["027606c06cd9ba7e.png", "1947/1544/6a45fe36"]
+    static func isJunkImage(_ url: String) -> Bool {
+        guard !url.isEmpty else { return false }
+        return junkImageMarks.contains { url.contains($0) }
+    }
+
     /// 商品图：京东电脑版列表是懒加载，抓不到就留空；详情页里那张是最稳的。
     /// 刷新会整平台重写 orders，所以同时写进 image_cache 表，下次建行时贴回去。
     func setImage(orderNo: String, url: String) {
-        guard !url.isEmpty else { return }
+        guard !url.isEmpty, !OrderStore.isJunkImage(url) else { return }
         queue.sync {
             guard let db else { return }
             var stmt: OpaquePointer?
@@ -226,7 +234,9 @@ final class OrderStore {
             guard sqlite3_prepare_v2(db, "SELECT order_no, url FROM image_cache;", -1, &stmt, nil) == SQLITE_OK else { return }
             while sqlite3_step(stmt) == SQLITE_ROW {
                 guard let cNo = sqlite3_column_text(stmt, 0), let cUrl = sqlite3_column_text(stmt, 1) else { continue }
-                map[String(cString: cNo)] = String(cString: cUrl)
+                let cUrlStr = String(cString: cUrl)
+                if OrderStore.isJunkImage(cUrlStr) { continue }
+                map[String(cString: cNo)] = cUrlStr
             }
             sqlite3_finalize(stmt)
         }
@@ -350,7 +360,7 @@ final class OrderStore {
                         logistics: text(stmt, 9),
                         pickupCode: text(stmt, 10),
                         carrier: text(stmt, 11),
-                        imageURL: text(stmt, 12),
+                        imageURL: OrderStore.isJunkImage(text(stmt, 12)) ? "" : text(stmt, 12),
                         goodsID: text(stmt, 13),
                         updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 14))
                     )
