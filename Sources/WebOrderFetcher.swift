@@ -1547,35 +1547,54 @@ final class WebOrderFetcher: NSObject {
           // 0.36.45–0.36.47 是「从 img 往上爬找祖先」，页头的「桌面版」小图标也能爬到
           // 一个含订单号的祖先（整页容器），于是被当成商品图。反过来做就没有这个问题：
           // 卡片外面根本不看。
+          // 图片：先找「订单卡片」，再只在卡片里挑图（卡片外面的图一概不看）。
+          // 关键点：卡片必须是「既含订单号、又含图片」的那一层 —— 只按订单号找，
+          // 找到的常常是右边的文字格子（里面没有 img），所以一张也拿不到。
           var pics = {};
           try {
-            var containers = (e || document).querySelectorAll('div,li,tr,section');
-            var cards = {};
+            function imgsOf(el) {
+              var out = [];
+              var is = el.querySelectorAll('img');
+              for (var a = 0; a < is.length; a++) {
+                var im = is[a];
+                var u = im.getAttribute("data-lazy-img") || im.getAttribute("data-src")
+                     || im.getAttribute("data-origin") || im.currentSrc || im.src || "";
+                if (!u) continue;
+                var w = im.naturalWidth || im.width || 0;
+                out.push({ u: u, w: w });
+              }
+              // 懒加载有时是 CSS 背景图
+              var all = el.querySelectorAll("*");
+              for (var b = 0; b < all.length && b < 300; b++) {
+                var bg = "";
+                try { bg = getComputedStyle(all[b]).backgroundImage || ""; } catch (e2) {}
+                var mm = bg.match(/url\\(["']?([^"')]+)["']?\\)/);
+                if (mm && mm[1]) out.push({ u: mm[1], w: 100 });
+              }
+              return out;
+            }
+            function usable(u) {
+              if (!u || u.indexOf("360buyimg.com") < 0) return false;
+              var l = u.toLowerCase();
+              if (l.indexOf("icon") >= 0 || l.indexOf("logo") >= 0 || l.indexOf("blank") >= 0) return false;
+              if (l.indexOf("sprite") >= 0 || l.indexOf("loading") >= 0 || l.indexOf("default") >= 0) return false;
+              return true;
+            }
+            var containers = (e || document).querySelectorAll('div,li,tr,section,ul');
+            var bestCard = {};
             for (var c = 0; c < containers.length && c < 4000; c++) {
               var el2 = containers[c];
               var t2 = el2.innerText || "";
-              if (t2.length < 20 || t2.length > 900) continue;
+              if (t2.length < 20 || t2.length > 1500) continue;
               var mb2 = t2.match(/订单号[^0-9]{0,8}(\\d{9,25})/);
               if (!mb2) continue;
-              var prev2 = cards[mb2[1]];
-              if (!prev2 || t2.length < prev2.len) cards[mb2[1]] = { el: el2, len: t2.length };
+              var cand2 = imgsOf(el2).filter(function (x) { return usable(x.u) && (x.w === 0 || x.w >= 60); });
+              if (cand2.length === 0) continue;   // 没图的那层（文字格子）直接跳过
+              cand2.sort(function (x, y) { return y.w - x.w; });
+              var prev2 = bestCard[mb2[1]];
+              if (!prev2 || t2.length < prev2.len) bestCard[mb2[1]] = { u: cand2[0].u, len: t2.length };
             }
-            for (var no2 in cards) {
-              var imgs3 = cards[no2].el.querySelectorAll("img");
-              var bestW2 = 0, bestU2 = "";
-              for (var k2 = 0; k2 < imgs3.length; k2++) {
-                var im2 = imgs3[k2];
-                var cand2 = im2.getAttribute("data-lazy-img") || im2.getAttribute("data-src")
-                        || im2.getAttribute("data-origin") || im2.currentSrc || im2.src || "";
-                if (!cand2 || cand2.indexOf("360buyimg.com") < 0) continue;
-                if (cand2.indexOf("blank") >= 0 || cand2.indexOf("loading") >= 0 || cand2.indexOf("default") >= 0) continue;
-                if (cand2.indexOf("icon") >= 0 || cand2.indexOf("logo") >= 0 || cand2.indexOf("sprite") >= 0) continue;
-                var w2 = im2.naturalWidth || im2.width || 0;
-                if (w2 > 0 && w2 < 60) continue;
-                if (w2 > bestW2) { bestW2 = w2; bestU2 = cand2; }
-              }
-              if (bestU2) pics[no2] = bestU2;
-            }
+            for (var no2 in bestCard) pics[no2] = bestCard[no2].u;
           } catch (err3) {}
           // 老版详情页（details.jd.com/normal/item.action?orderid=…&PassKey=…）才是信息齐全的那一页，
           // 取件码 / 运单号 / 轨迹时间线都在里面。PassKey 只能从这类链接里捡。
