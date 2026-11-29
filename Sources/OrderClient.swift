@@ -385,7 +385,8 @@ enum OrderClient {
                   orderTime: row.dateText,
                   logistics: "",
                   pickupCode: "",
-                  carrier: pcCleanCarrier(cachedCarriers[row.orderNo] ?? ""),
+                  // 承运人只在发货后才有（待发货的单页面上压根没有这一项）
+                  carrier: row.status == .shipped ? pcCleanCarrier(cachedCarriers[row.orderNo] ?? "") : "",
                   // 图片：只认「跟这个订单号绑在一起」的那张（`pcPics`），以及详情页存下来的真图。
                   // 平铺数组 `pcImgs[index]` 是页面上所有 img 的顺序，第一张就是页头的京东狗头 logo，
                   // 0.36.45 及以前把它当兜底，于是「图片变成了京东自己的图」。

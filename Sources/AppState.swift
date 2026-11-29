@@ -294,7 +294,7 @@ final class AppState: ObservableObject {
                 let events = parsed.events.isEmpty ? fallback.events : parsed.events
                 let tracking = parsed.trackingNo.isEmpty ? fallback.tracking : parsed.trackingNo
                 let carrier = parsed.carrier.isEmpty ? fallback.carrier : parsed.carrier
-                if !carrier.isEmpty {
+                if !carrier.isEmpty, orders.first(where: { $0.orderNo == no })?.status == .shipped {
                     // 卡片上「待收货」下面那行写的就是它
                     OrderStore.shared.setCarrier(orderNo: no, name: carrier)
                 }

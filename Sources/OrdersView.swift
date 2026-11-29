@@ -189,7 +189,10 @@ struct OrderRow: View {
                                 .foregroundStyle(statusColor)
                                 .clipShape(Capsule())
                                 .fixedSize()
-                            if !order.carrier.isEmpty {
+                            // 快递公司只在「已经发货」之后才有意义。待发货那单页面上根本没有承运人，
+                            // 0.36.50 之前会把脏缓存里的「京东」显示出来（用户原话：
+                            // 「人家都没发货呢你写个京东俩字在那里是干什么」）。
+                            if !order.carrier.isEmpty, order.status == .shipped {
                                 Text(order.carrier)
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
