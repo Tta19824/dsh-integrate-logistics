@@ -1293,46 +1293,32 @@ final class WebOrderFetcher: NSObject {
 
     /// 详情页的物流时间线：从 DOM 里一条一条抽，而不是切 innerText。
     ///
-    /// 做法：先在整页里找「含时间戳最多、文字最短」的那个容器（= 物流时间线本身，
-    /// 页头页脚没有时间戳所以永远选不上），再在这个容器里取 `tr/li/dd` 这种「行」，
-    /// 每个行里恰好一个时间戳的那一行就是一条物流。时间不一定单独占一格
-    /// （0.36.61 就是假设它单独占一格，结果只捞到「付款时间：」一行），
-    /// 所以这里改成「行内正文里出现一次时间」就算。
+    /// 做法：把页面上**所有**「正文里恰好出现一个时间戳、且长度不超过 260 字」的元素都当候选，
+    /// 同一个时间戳只留正文最长的那个（= 这一条物流的整格文字）。不假设时间独占一格，
+    /// 也不假设行是 tr/li —— 京东这页各处版式并不统一，按内容特征找反而稳。
+    /// 剩下的判断交给 Swift：每条都必须以状态词开头（运输中/已揽收/仓库处理中…），
+    /// 这样「收货人信息 收货人：… 付款时间：」这种同样带时间戳的资料块会被丢掉。
     private static let jdDetailTrackJS = #"""
     (function(){
       var tsRe = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/;
       var tsAll = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/g;
       function cnt(s){ var m = s.match(tsAll); return m ? m.length : 0; }
-      var nodes = document.querySelectorAll('tr,li,dd,div,section');
-      var best = null;
+      var nodes = document.querySelectorAll('div,li,tr,dd,p,section,article');
+      var best = {};
       for (var i = 0; i < nodes.length; i++) {
-        var t = (nodes[i].innerText || '').trim();
-        var c = cnt(t);
-        if (c < 2) continue;
-        if (!best || t.length < best.len) best = { el: nodes[i], len: t.length };
-      }
-      var root = best ? best.el : document.body;
-      var out = [];
-      var seen = {};
-      function push(el){
-        var s = (el.innerText || '').trim();
-        if (cnt(s) !== 1) return;
+        var s = (nodes[i].innerText || '').trim();
+        if (s.length < 6 || s.length > 260) continue;
+        if (cnt(s) !== 1) continue;
         var m = s.match(tsRe);
-        if (!m) return;
+        if (!m) continue;
         var t = m[0];
         var d = s.split(t).join(' ').replace(/\s+/g, ' ').trim();
-        if (d.length < 2) return;
-        var k = t;
-        if (seen[k]) return;
-        seen[k] = 1;
-        out.push({ t: t, d: d.slice(0, 300) });
+        if (d.length < 2) continue;
+        var cur = best[t];
+        if (!cur || d.length > cur.d.length) best[t] = { t: t, d: d.slice(0, 300) };
       }
-      var cands = root.querySelectorAll('tr,li,dd');
-      for (var j = 0; j < cands.length; j++) push(cands[j]);
-      if (out.length < 2) {
-        var more = root.querySelectorAll('div,section,p');
-        for (var k = 0; k < more.length; k++) push(more[k]);
-      }
+      var out = [];
+      for (var k in best) out.push(best[k]);
       return JSON.stringify(out.slice(0, 40));
     })()
     """#

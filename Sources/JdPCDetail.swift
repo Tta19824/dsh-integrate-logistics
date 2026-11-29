@@ -132,6 +132,10 @@ enum JdPCDetail {
             if desc.count <= 8, desc.hasSuffix("：") || desc.hasSuffix(":") { continue }
             if desc.contains("订单号") || desc.contains("实付") { continue }
             if isNoise(desc) { continue }
+            // 时间线每一条都以状态词开头（运输中 / 已揽收 / 仓库处理中 / 已下单 / 提交订单 …）。
+            // 「收货人信息 收货人：… 付款时间：」这种资料块里也有时间戳，但它开头不是状态词，丢掉。
+            let head = String(desc.prefix(8))
+            guard eventWords.contains(where: { head.contains($0) }) else { continue }
             events.append(ShipEvent(id: events.count + 1, time: time, desc: desc))
         }
         return events
