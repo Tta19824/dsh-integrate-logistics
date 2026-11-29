@@ -19,10 +19,13 @@ enum JdPCList {
     }
 
     /// 状态词表：先命中的优先。京东 PC 列表里常见的是「等待付款/等待出库/等待收货/已完成/已取消」
+    /// 2026-11-29 实测：新下的单页面上写的是「正在出库」（不是「等待出库」），词表里没有 →
+    /// 落到 body 兜底又被标签栏的「已完成」抢走，结果这单被判成已完成、从列表里消失。
     private static let statusWords: [(String, OrderStatus)] = [
         ("等待付款", .unpaid), ("等待支付", .unpaid), ("未付款", .unpaid), ("待付款", .unpaid),
         ("等待出库", .paid), ("待发货", .paid), ("已付款", .paid),
-        ("等待收货", .shipped), ("已发货", .shipped), ("运输中", .shipped), ("派送中", .shipped),
+        ("正在出库", .paid), ("出库中", .paid), ("备货中", .paid), ("待出库", .paid), ("已出库", .shipped),
+        ("等待收货", .shipped), ("待收货", .shipped), ("已发货", .shipped), ("运输中", .shipped), ("派送中", .shipped),
         ("待取件", .shipped), ("已到站", .shipped), ("请上门自提", .shipped), ("上门自提", .shipped),
         ("待自提", .shipped), ("请上门提货", .shipped), ("已投递", .shipped),
         ("已完成", .completed), ("已签收", .completed), ("交易成功", .completed), ("已收货", .completed),
@@ -46,7 +49,10 @@ enum JdPCList {
         for chunk in chunks {
             guard let orderNo = chunk.orderNo, !seen.contains(orderNo) else { continue }
             let text = HTMLTools.strip(chunk.body)
-            let status = statusIn(HTMLTools.strip(chunk.afterNo)) ?? statusIn(text)
+            // 状态只在「订单号之后」的那段里找。绝不能退回整块 body：
+            // body 前 400 字是上一单的尾部 + 页面上方标签栏（全部/待付款/待收货/已完成…），
+            // 「已完成」会立刻命中，导致新下的单被判成已完成（2026-11-29 实测）。
+            let status = statusIn(HTMLTools.strip(chunk.afterNo)) ?? (chunk.afterNo.isEmpty ? statusIn(text) : nil)
             let title = titleIn(html: chunk.body, text: HTMLTools.strip(chunk.afterNo))
             let amount = amountIn(text)
             let date = dateIn(text)
@@ -72,7 +78,7 @@ enum JdPCList {
         var seen = Set<String>()
         for chunk in splitByOrderNo(text) {
             guard let orderNo = chunk.orderNo, !seen.contains(orderNo) else { continue }
-            let status = statusIn(chunk.afterNo) ?? statusIn(chunk.body)
+            let status = statusIn(chunk.afterNo) ?? (chunk.afterNo.isEmpty ? statusIn(chunk.body) : nil)
             var amount = amountIn(chunk.afterNo)
             if amount.isEmpty { amount = amountIn(chunk.body) }
             let title = plainTitleIn(chunk.afterNo.isEmpty ? chunk.body : chunk.afterNo, orderNo: orderNo)
