@@ -140,6 +140,14 @@ struct OrderRow: View {
     private let timeHeight: CGFloat = 18
     private let pillHeight: CGFloat = 24
 
+    /// 金额：京东解析出来本身就带「¥」，别的平台是纯数字。这里只补一次，别出现「¥¥36.90」。
+    private var amountText: String {
+        let a = order.amount.trimmingCharacters(in: .whitespaces)
+        if a.isEmpty { return "" }
+        if a.hasPrefix("¥") || a.hasPrefix("￥") { return a }
+        return "¥" + a
+    }
+
     /// 早几版拿列表页文本硬解过物流，库里可能还留着「订单号：」这种残句，不再显示
     private var logisticsText: String {
         let t = order.logistics
@@ -172,7 +180,7 @@ struct OrderRow: View {
                                 .foregroundStyle(.secondary)
                             }
                             if !order.amount.isEmpty {
-                                Text("¥\(order.amount)")
+                                Text(amountText)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }

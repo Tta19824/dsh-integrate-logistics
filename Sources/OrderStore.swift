@@ -185,7 +185,17 @@ final class OrderStore {
     }
     /// 快递公司：京东列表接口不给，只有详情页「配送信息」里那行。
     /// 和图片一样，刷新会整平台重写，所以同时写 carrier_cache，建行时贴回去。
+    /// 「极兔」在京东那边叫「极兔速递」、顺丰叫「顺丰速运」……卡片上要写全称。
+    static func prettyCarrier(_ raw: String) -> String {
+        let v = raw.trimmingCharacters(in: .whitespaces)
+        let map = ["京东": "京东快递", "极兔": "极兔速递", "顺丰": "顺丰速运", "申通": "申通快递",
+                   "圆通": "圆通速递", "中通": "中通快递", "韵达": "韵达快递", "德邦": "德邦快递",
+                   "邮政": "邮政EMS", "菜鸟": "菜鸟直送"]
+        return map[v] ?? v
+    }
+
     func setCarrier(orderNo: String, name: String) {
+        let name = OrderStore.prettyCarrier(name)
         guard !name.isEmpty else { return }
         queue.sync {
             guard let db else { return }
@@ -217,7 +227,7 @@ final class OrderStore {
             guard sqlite3_prepare_v2(db, "SELECT order_no, name FROM carrier_cache;", -1, &stmt, nil) == SQLITE_OK else { return }
             while sqlite3_step(stmt) == SQLITE_ROW {
                 guard let cNo = sqlite3_column_text(stmt, 0), let cName = sqlite3_column_text(stmt, 1) else { continue }
-                map[String(cString: cNo)] = String(cString: cName)
+                map[String(cString: cNo)] = OrderStore.prettyCarrier(String(cString: cName))
             }
             sqlite3_finalize(stmt)
         }

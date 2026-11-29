@@ -1247,9 +1247,10 @@ final class WebOrderFetcher: NSObject {
                 }
             }
             if !clicked {
+                _ = try? await wv.evaluateJavaScript(Self.jdClearOverlayJS)
                 let ok = (try? await wv.evaluateJavaScript(Self.jdDetailClickJS(orderNo: orderNo))) as? String ?? "0"
-                clicked = ok == "1"
-                diag.append(clicked ? "点击命中" : "没点到订单详情")
+                clicked = ok.hasPrefix("OK") || ok.hasPrefix("HREF")
+                diag.append("点击:" + ok)
             }
             // 点不动再退一步：直接把这张卡的详情链接拿去同标签打开
             if !triedLink, Date().timeIntervalSince(started) > 4 {
@@ -1355,28 +1356,64 @@ final class WebOrderFetcher: NSObject {
     }
     /// 在订单列表里点开「这张卡」的订单详情：只点祖先节点正文里带这个订单号的那个，
     /// 因为「订单详情」既是表头列名也是行内按钮，点表头什么都不会发生。
+    /// 列表页顶上经常压着一个「下载京东桌面版」的推广浮层，点在它下面等于没点。
+    /// 先把遮罩类元素拆掉，再点。
+    private static let jdClearOverlayJS = #"""
+    (function(){
+      var sels = ['.jdmask', '#mask', '.mask', '.popup', '.dialog', '.modal', '.jd-download',
+                  '.download-tip', '[class*="mask"]', '[class*="popup"]', '[class*="dialog"]'];
+      var n = 0;
+      for (var i = 0; i < sels.length; i++) {
+        var els = document.querySelectorAll(sels[i]);
+        for (var j = 0; j < els.length; j++) {
+          var e = els[j];
+          var st = getComputedStyle(e);
+          if (st.position === 'fixed' || st.position === 'absolute' || st.zIndex !== 'auto') {
+            try { e.remove(); n++; } catch (x) {}
+          }
+        }
+      }
+      return String(n);
+    })()
+    """#
+
     private static func jdDetailClickJS(orderNo: String) -> String {
         """
         (function(){
           var no = '\(orderNo)';
-          var all = document.querySelectorAll('a,button,span,div');
-          var best = null;
-          for (var i = 0; i < all.length; i++) {
-            var e = all[i];
-            if ((e.innerText || '').trim() !== '订单详情') continue;
-            var p = e, hit = false;
-            for (var up = 0; up < 9 && p; up++) {
-              p = p.parentElement;
-              if (!p) break;
-              if ((p.innerText || '').indexOf(no) >= 0) { hit = true; break; }
-            }
-            if (hit) best = e;
+          function txt(e){ return ((e.innerText || '') + '').trim(); }
+          function fire(e){
+            ['mouseover','mousedown','mouseup','click'].forEach(function(k){
+              try {
+                e.dispatchEvent(new MouseEvent(k, {bubbles:true, cancelable:true, view:window}));
+              } catch (x) {}
+            });
+            try { e.click(); } catch (x) {}
           }
-          if (best) { best.click(); return '1'; }
-          return '0';
+          var nodes = document.querySelectorAll('div,li,tr,section,tbody');
+          var row = null, rowLen = 1e9;
+          for (var i = 0; i < nodes.length; i++) {
+            var s = txt(nodes[i]);
+            if (s.indexOf(no) < 0) continue;
+            if (s.length > 0 && s.length < rowLen) { rowLen = s.length; row = nodes[i]; }
+          }
+          if (!row) return 'ROW0';
+          var cand = row.querySelectorAll('a,button,span,label,div');
+          var hit = null;
+          for (var k = 0; k < cand.length; k++) {
+            var s2 = txt(cand[k]);
+            if (s2 === '订单详情' || s2 === '查看详情') { hit = cand[k]; break; }
+          }
+          if (!hit) return 'BTN0|rowlen=' + rowLen;
+          try { hit.scrollIntoView({block: 'center'}); } catch (x) {}
+          var href = hit.tagName === 'A' ? (hit.getAttribute('href') || '') : '';
+          if (href.indexOf('details.jd.com') >= 0) { location.href = href; return 'HREF|' + href.slice(0, 50); }
+          fire(hit);
+          return 'OK|' + hit.tagName + '|' + (href ? href.slice(0, 50) : 'nohref') + '|rowlen=' + rowLen;
         })()
         """
     }
+
     private func prefillCookies(_ header: String, platform: Platform = .pdd, force: Bool = false) async {
         guard !header.isEmpty else { return }
         let store = WKWebsiteDataStore.default().httpCookieStore
