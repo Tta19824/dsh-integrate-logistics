@@ -140,6 +140,13 @@ struct OrderRow: View {
     private let timeHeight: CGFloat = 18
     private let pillHeight: CGFloat = 24
 
+    /// 早几版拿列表页文本硬解过物流，库里可能还留着「订单号：」这种残句，不再显示
+    private var logisticsText: String {
+        let t = order.logistics
+        if t.contains("订单号") || t.contains("实付") { return "" }
+        return t
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ZStack(alignment: .bottom) {
@@ -233,9 +240,9 @@ struct OrderRow: View {
                             .font(.system(size: 13))
                             .foregroundStyle(statusColor)
                             .frame(width: 22, height: 18)
-                        Text(order.logistics.isEmpty ? placeholderLogisticsText : order.logistics)
+                        Text(logisticsText.isEmpty ? placeholderLogisticsText : logisticsText)
                             .font(.caption)
-                            .foregroundStyle(order.logistics.isEmpty ? Color.secondary.opacity(0.7) : .secondary)
+                            .foregroundStyle(logisticsText.isEmpty ? Color.secondary.opacity(0.7) : .secondary)
                             .lineLimit(2)
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
@@ -559,9 +566,18 @@ struct LogisticsSheet: View {
             return
         }
         // 详情页原样落盘（带 URL，方便一眼看出这次是不是真的进了 details.jd.com）
-        let dumpHead = "【版本】\(OrderClient.appVersion())\n【详情URL】\(detail.url)\n【字数】\(detail.text.count)\n\n"
+        let dumpHead = "【版本】\(OrderClient.appVersion())\n【详情URL】\(detail.url)\n【字数】\(detail.text.count)\n【诊断】\(detail.diag)\n\n"
         try? (dumpHead + detail.text).data(using: .utf8)?
             .write(to: OrderClient.jdDetailFile(for: .jd), options: .atomic)
+        // 物流详情只认 details.jd.com 那一页。落在订单列表页说明根本没点进去 ——
+        // 那时候列表页的文本里全是「订单号：　+ 下单时间」，硬解只会编出假轨迹。
+        guard detail.url.contains("details.jd.com") else {
+            let host = URL(string: detail.url)?.host ?? "未知"
+            let path = URL(string: detail.url)?.path ?? ""
+            message = "暂时读不到物流详情（详情页没打开：\(host)\(path)）"
+            loading = false
+            return
+        }
         let capText = detail.text
         // 京东把没登录的 WebView 渲染成「你好，请登录 / 账号信息获取失败」，那不是订单详情，
         // 更不是物流轨迹 —— 直接说清楚，别拿它拼出几条假进度。
@@ -609,7 +625,8 @@ struct LogisticsSheet: View {
         if events.isEmpty {
             // 还没发货：京东列表接口只给「正在出库 / 仓库处理中」这类摘要，
             // 拿摘要当一条进度，别让详情页空着。
-            let latest = order.logistics.isEmpty ? "等待京东发货，发货后会自动更新" : order.logistics
+            let rawLatest = order.logistics
+            let latest = (rawLatest.isEmpty || rawLatest.contains("订单号")) ? "等待京东发货，发货后会自动更新" : rawLatest
             events = [ShipEvent(id: 0, time: "", desc: latest)]
             message = "这单还没发货，先显示最新进度"
             // 占位不进缓存：进了缓存下次点进来就永远看不到真实轨迹了

@@ -176,7 +176,8 @@ enum JdPCList {
         ]
         for p in patterns {
             if let t = HTMLTools.firstMatch(p, in: html), !t.isEmpty {
-                return clean(t)
+                let v = clean(t)
+                if !looksLogistics(v) { return v }
             }
         }
         return plainTitleIn(text, orderNo: "")
@@ -200,6 +201,7 @@ enum JdPCList {
             guard line.count >= 4 else { continue }
             if !orderNo.isEmpty { line = line.replacingOccurrences(of: orderNo, with: " ") }
             if noise.contains(where: { line.contains($0) }) { continue }
+            if looksLogistics(line) { continue }
             if line.contains("|") { continue }
             // 全是数字/符号的不要；日期、纯金额也排除
             let letters = line.filter { $0.isLetter || $0.isNumber }
@@ -208,6 +210,14 @@ enum JdPCList {
             if line.count > best.count { best = line }
         }
         return String(best.prefix(60))
+    }
+
+    /// 发货之后卡片里会多出一行很长的物流文案（「[鞍山市]您的快件已离开【…网点】，正发往【…」），
+    /// 它比商品名长，抢走了「取最长一行」的标题位。这些句式一律不当标题。
+    private static func looksLogistics(_ line: String) -> Bool {
+        let words = ["您的快件", "快件已", "网点", "转运", "派送", "已签收", "离开【", "发往", "快递员",
+                     "驿站", "快递柜", "揽收", "运输中", "已送达", "签收"]
+        return words.contains { line.contains($0) }
     }
 
     private static func clean(_ text: String) -> String {

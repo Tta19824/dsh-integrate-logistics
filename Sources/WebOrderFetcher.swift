@@ -1177,10 +1177,14 @@ final class WebOrderFetcher: NSObject {
     /// 返回 `200|<最终URL>|<正文>` 或 `ERR …`。
     /// 最近一次进到详情页时，页面上那张商品主图（京东列表页是懒加载，这里最稳）
     private(set) var lastDetailImage = ""
+    /// 详情页这次到底卡在哪：载入列表 / 扫到几个 PassKey / 点击是否命中 / 链接兜底 / 最终停在哪
+    private(set) var lastDetailDiag = ""
 
     func jdPCDetailByClick(orderNo: String, cookieHeader: String,
                            slot: String = "detail-jd-bg", wait: Double = 16) async -> String {
         lastDetailImage = ""
+        var diag: [String] = []
+        lastDetailDiag = ""
         guard let target = URL(string: "https://order.jd.com/center/list.action") else { return "ERR URL" }
         let wv: WKWebView
         if let exist = slots[slot], exist.url?.host?.contains("order.jd.com") == true {
@@ -1194,6 +1198,7 @@ final class WebOrderFetcher: NSObject {
         request.setValue(UserAgent.macOS, forHTTPHeaderField: "User-Agent")
         request.setValue("https://www.jd.com/", forHTTPHeaderField: "Referer")
         _ = await wv.load(request)
+        diag.append("载入列表")
         // 京东新版列表的「订单详情」是 target=_blank / window.open 打开的。
         // WKWebView 没实现 createWebViewWith，这两条路都等于「点了没反应」——
         // 先把 window.open 和 _blank 改成同标签跳转，再点。
@@ -1220,6 +1225,7 @@ final class WebOrderFetcher: NSObject {
                     if later.count > best.count { best = later }
                 }
                 lastDetailImage = (try? await wv.evaluateJavaScript(Self.jdDetailImageJS)) as? String ?? ""
+                lastDetailDiag = diag.joined(separator: "·") + "·进了详情页"
                 return "200|\(lastHref)|\(best)"
             }
             // 有时页面把详情链接（带 PassKey）直接渲染在 DOM 里，只是没被点到。
@@ -1229,6 +1235,7 @@ final class WebOrderFetcher: NSObject {
                 if let raw = (try? await wv.evaluateJavaScript(Self.jdPassKeyScanJS)) as? String,
                    let data = raw.data(using: .utf8),
                    let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]] {
+                    diag.append("扫到 PassKey \(arr.count) 个")
                     let hit = arr.first { ($0["no"] ?? "") == orderNo } ?? (arr.count == 1 ? arr[0] : nil)
                     if let u = hit?["url"], let detailURL = URL(string: u) {
                         OrderClient.JdPCLinks.save([orderNo: u])
@@ -1242,13 +1249,16 @@ final class WebOrderFetcher: NSObject {
             if !clicked {
                 let ok = (try? await wv.evaluateJavaScript(Self.jdDetailClickJS(orderNo: orderNo))) as? String ?? "0"
                 clicked = ok == "1"
+                diag.append(clicked ? "点击命中" : "没点到订单详情")
             }
             // 点不动再退一步：直接把这张卡的详情链接拿去同标签打开
             if !triedLink, Date().timeIntervalSince(started) > 4 {
                 triedLink = true
                 _ = try? await wv.evaluateJavaScript(Self.jdDetailLinkJS(orderNo: orderNo))
+                diag.append("链接兜底")
             }
         }
+        lastDetailDiag = diag.joined(separator: "·") + "·停在 \(lastHref)"
         return "ERR 没跳进详情页（正文 \(lastText.count) 字，当前 \(lastHref)）"
     }
 

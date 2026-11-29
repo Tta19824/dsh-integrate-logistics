@@ -139,6 +139,8 @@ enum JdPCDetail {
             events.append(ShipEvent(id: id, time: time, desc: desc))
         }
 
+        // 列表页文本里「订单号：」+ 下单时间那种残句，以前被拼成了假轨迹，这里一律丢掉
+        events = events.filter { !$0.desc.contains("订单号") && !$0.desc.contains("实付") && $0.desc.count >= 2 }
         // 新的在最上面：卡片上的物流条只显示第一条，顺序错了就会显示「商品出库」这种最旧的
         events.sort { timeKey($0.time) > timeKey($1.time) }
         // id 重新编号，保证第一眼看到的是最新一条

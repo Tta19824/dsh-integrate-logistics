@@ -279,9 +279,14 @@ final class AppState: ObservableObject {
                     continue
                 }
                 // 详情页原样落盘：取件码没读到时，这份文件就是唯一能定位问题的证据
-                let head = "【版本】\(OrderClient.appVersion())\n【详情URL】\(detail.url)\n【字数】\(detail.text.count)\n\n"
+                let head = "【版本】\(OrderClient.appVersion())\n【详情URL】\(detail.url)\n【字数】\(detail.text.count)\n【诊断】\(detail.diag)\n\n"
                 try? (head + detail.text).data(using: .utf8)?
                     .write(to: OrderClient.jdDetailFile(for: .jd), options: .atomic)
+                // 没进 details.jd.com 就什么都没有：不写图、不写轨迹、不写承运人，宁可空着
+                guard detail.url.contains("details.jd.com") else {
+                    failed += 1
+                    continue
+                }
                 if !detail.image.isEmpty {
                     OrderStore.shared.setImage(orderNo: no, url: detail.image)
                 }
