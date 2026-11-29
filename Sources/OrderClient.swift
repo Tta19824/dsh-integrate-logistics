@@ -389,9 +389,10 @@ enum OrderClient {
                   // 图片：只认「跟这个订单号绑在一起」的那张（`pcPics`），以及详情页存下来的真图。
                   // 平铺数组 `pcImgs[index]` 是页面上所有 img 的顺序，第一张就是页头的京东狗头 logo，
                   // 0.36.45 及以前把它当兜底，于是「图片变成了京东自己的图」。
-                  // 列表页的图不可靠：它可能是页头的「桌面版」图标或占位图。
-                  // 真商品图只从详情页来（读不到时卡片先显示灰底占位，补到再换）。
-                  imageURL: cachedImgs[row.orderNo] ?? "",
+                  // 图片优先级：详情页存下来的真图 > 列表页「卡片里面」挑出来的缩略图。
+                  // 列表页以前是「从 img 往上爬」，会爬到整页容器、把页头图标绑进来；
+                  // 0.36.48 起改成「先定位卡片、只在卡片里挑」，所以这里可以放心用了。
+                  imageURL: cachedImgs[row.orderNo] ?? (pcPics[row.orderNo].flatMap { OrderStore.isJunkImage($0) ? nil : $0 } ?? ""),
                   updatedAt: Date())
         } : []
         var out = PcResult()

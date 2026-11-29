@@ -1543,41 +1543,39 @@ final class WebOrderFetcher: NSObject {
               if (j > 400) break;
             }
           } catch (err2) {}
-          // 图片必须跟订单号绑在一起。0.36.19 是从「订单详情链接」往上爬找卡片，
-          // 但电脑版列表里的详情按钮不带 href（是 JS 点击），所以一张也没绑上，
-          // 界面就一直拿平铺数组的第一张 —— 页头那个 1544 字节的小图标。
-          // 反过来做：遍历图片，往上找那个正文里带「订单号 X」的卡片，对上了就绑。
+          // 图片：先找「订单卡片」元素，再只在卡片里面挑图。
+          // 0.36.45–0.36.47 是「从 img 往上爬找祖先」，页头的「桌面版」小图标也能爬到
+          // 一个含订单号的祖先（整页容器），于是被当成商品图。反过来做就没有这个问题：
+          // 卡片外面根本不看。
           var pics = {};
           try {
-            var imgs2 = (e || document).querySelectorAll('img');
-            for (var k = 0; k < imgs2.length; k++) {
-              var im = imgs2[k];
-              var cand = im.getAttribute('data-lazy-img') || im.getAttribute('data-src')
-                      || im.getAttribute('data-origin') || im.currentSrc || im.src || '';
-              if (!cand) continue;
-              if (cand.indexOf('360buyimg.com') < 0) continue;
-              if (cand.indexOf('blank') >= 0 || cand.indexOf('loading') >= 0 || cand.indexOf('default') >= 0) continue;
-              if (cand.indexOf('icon') >= 0 || cand.indexOf('logo') >= 0 || cand.indexOf('sprite') >= 0) continue;
-              var w0 = im.naturalWidth || im.width || 0;
-              if (w0 > 0 && w0 < 80) continue;
-              // 往上找「卡片」：找到第一个正文里带订单号、且正文不长的祖先就停。
-              // 0.36.45 及以前不判长度，页头那个狗头 logo 一路爬到整页容器，
-              // 整页正文里当然有订单号 → 于是把京东自己的 logo 绑成了商品图。
-              var p2 = im.parentElement, hitNo = null;
-              for (var up2 = 0; up2 < 8 && p2; up2++) {
-                var t2 = p2.innerText || '';
-                if (t2.length > 600) break;
-                var mb = t2.match(/订单号[^0-9]{0,8}(\\d{9,25})/);
-                if (mb) { hitNo = mb[1]; break; }
-                p2 = p2.parentElement;
-              }
-              if (!hitNo) continue;
-              var prev = pics[hitNo];
-              if (!prev || w0 > prev.w) pics[hitNo] = { u: cand, w: w0 };
+            var containers = (e || document).querySelectorAll('div,li,tr,section');
+            var cards = {};
+            for (var c = 0; c < containers.length && c < 4000; c++) {
+              var el2 = containers[c];
+              var t2 = el2.innerText || "";
+              if (t2.length < 20 || t2.length > 900) continue;
+              var mb2 = t2.match(/订单号[^0-9]{0,8}(\\d{9,25})/);
+              if (!mb2) continue;
+              var prev2 = cards[mb2[1]];
+              if (!prev2 || t2.length < prev2.len) cards[mb2[1]] = { el: el2, len: t2.length };
             }
-            var picsOut = {};
-            for (var key in pics) picsOut[key] = pics[key].u;
-            pics = picsOut;
+            for (var no2 in cards) {
+              var imgs3 = cards[no2].el.querySelectorAll("img");
+              var bestW2 = 0, bestU2 = "";
+              for (var k2 = 0; k2 < imgs3.length; k2++) {
+                var im2 = imgs3[k2];
+                var cand2 = im2.getAttribute("data-lazy-img") || im2.getAttribute("data-src")
+                        || im2.getAttribute("data-origin") || im2.currentSrc || im2.src || "";
+                if (!cand2 || cand2.indexOf("360buyimg.com") < 0) continue;
+                if (cand2.indexOf("blank") >= 0 || cand2.indexOf("loading") >= 0 || cand2.indexOf("default") >= 0) continue;
+                if (cand2.indexOf("icon") >= 0 || cand2.indexOf("logo") >= 0 || cand2.indexOf("sprite") >= 0) continue;
+                var w2 = im2.naturalWidth || im2.width || 0;
+                if (w2 > 0 && w2 < 60) continue;
+                if (w2 > bestW2) { bestW2 = w2; bestU2 = cand2; }
+              }
+              if (bestU2) pics[no2] = bestU2;
+            }
           } catch (err3) {}
           // 老版详情页（details.jd.com/normal/item.action?orderid=…&PassKey=…）才是信息齐全的那一页，
           // 取件码 / 运单号 / 轨迹时间线都在里面。PassKey 只能从这类链接里捡。
