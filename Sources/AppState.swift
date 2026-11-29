@@ -290,7 +290,7 @@ final class AppState: ObservableObject {
                 if !detail.image.isEmpty {
                     OrderStore.shared.setImage(orderNo: no, url: detail.image)
                 }
-                let parsed = JdPCDetail.parse(detail.text)
+                let parsed = JdPCDetail.parse(detail.text, rowsJSON: detail.rows)
                 if !parsed.pickupCode.isEmpty {
                     OrderStore.shared.setPickup(orderNo: no, code: parsed.pickupCode)
                     got.append(parsed.pickupCode)

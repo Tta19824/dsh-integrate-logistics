@@ -14,8 +14,7 @@ enum JdPCDetail {
         var events: [ShipEvent] = []
     }
 
-    /// 时间线里值得当成「进展」的描述词。页头也有日期（期望自提日期之类），
-    /// 不加这层过滤会把收货地址当成一条物流。
+    /// 时间线里值得当成「进展」的描述词。
     private static let eventWords = [
         "已签收", "签收", "待取件", "取件", "派送", "配送", "运输", "出库", "提交订单",
         "发货", "揽收", "到达", "投递", "自提", "提醒", "异常",
@@ -29,17 +28,38 @@ enum JdPCDetail {
         "优惠", "发票", "支付", "合计", "订单详情", "物流信息", "金额"
     ]
 
+    /// 整页导航/页脚的文字，混进某一条物流里就删掉。
+    private static let junkPhrases = [
+        "京东首页", "我的订单", "我的京东", "企业采购", "客户服务", "网站导航", "手机京东",
+        "网站无障碍", "购物车", "免费注册", "你好，请登录", "账户设置", "安全提醒",
+        "为了您的财产安全", "谨防诈骗", "京ICP备", "法律信息", "高德地图", "返回京东首页",
+        "我的关注", "我的足迹", "我的钱包", "我的优惠券", "收货地址管理"
+    ]
+
     private static func isNoise(_ s: String) -> Bool {
         noisePrefixes.contains { s.hasPrefix($0) }
     }
 
     /// 详情页的状态行都很短（「已签收 取件码 15-6-2127」「待取件」「派送中」「仓库处理中」）。
-    /// 描述行长得多，单独成段的描述不带状态词，靠长度区分。
     /// 「预计 11 月 30 日(周一)送达」虽然带「送达」，但它是仓库节点的备注，当描述处理。
     private static func isStatusLine(_ s: String) -> Bool {
         guard s.count <= 24 else { return false }
         if s.hasPrefix("预计") || s.hasPrefix("您的") { return false }
         return eventWords.contains { s.contains($0) }
+    }
+
+    /// 去掉夹在一条物流里的导航/页脚文字。
+    private static func clean(_ raw: String) -> String {
+        var s = raw
+        s = s.replacingOccurrences(of: "□", with: " ")
+        s = s.replacingOccurrences(of: "?", with: " ")
+        for junk in junkPhrases {
+            s = s.replacingOccurrences(of: junk, with: " ")
+        }
+        s = s.replacingOccurrences(of: "\t", with: " ")
+        s = s.replacingOccurrences(of: "\n", with: " ")
+        while s.contains("  ") { s = s.replacingOccurrences(of: "  ", with: " ") }
+        return s.trimmingCharacters(in: .whitespaces)
     }
 
     static func timeOf(_ line: String, lastDate: inout String) -> String? {
@@ -57,12 +77,12 @@ enum JdPCDetail {
         return nil
     }
 
-    static func parse(_ text: String) -> Parsed {
+    /// - Parameters:
+    ///   - text: 详情页的 `document.body.innerText`
+    ///   - rowsJSON: 从 DOM 里一条条抽出来的时间线（`[{t,d}]`）；能拿到就优先用它，
+    ///     因为按 innerText 切块会把页头页脚一起吞进来。
+    static func parse(_ text: String, rowsJSON: String = "") -> Parsed {
         var out = Parsed()
-        let lines = text
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
 
         // 取件码：时间线里写的是「已签收 取件码 15-6-2127」；提货码栏位也认，但常常是空的
         if let code = HTMLTools.firstMatch(#"(?:取件码|提货码|自提码)\s*[:：]?\s*([0-9A-Za-z]{1,4}(?:-[0-9A-Za-z]{1,6}){1,3})"#, in: text),
@@ -79,7 +99,45 @@ enum JdPCDetail {
             out.carrier = carrier
         }
 
-        // 第一遍：认出所有带时间的行，得到每行的完整时间。
+        var events = eventsFromRows(rowsJSON)
+        if events.isEmpty {
+            events = eventsFromText(text)
+        }
+        // 新→旧；同一条重复出现时只留一条
+        events.sort { timeKey($0.time) > timeKey($1.time) }
+        var seen = Set<String>()
+        events = events.filter { seen.insert($0.time + "|" + $0.desc).inserted }
+        out.events = events.enumerated().map { ShipEvent(id: $0.offset + 1, time: $0.element.time, desc: $0.element.desc) }
+        if let first = out.events.first {
+            out.statusRaw = String(first.desc.prefix(6))
+        }
+        return out
+    }
+
+    /// 结构化时间线：DOM 里一条一条抽出来的 `[{t,d}]`。
+    private static func eventsFromRows(_ rowsJSON: String) -> [ShipEvent] {
+        guard let data = rowsJSON.data(using: .utf8),
+              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]],
+              !arr.isEmpty else { return [] }
+        var events: [ShipEvent] = []
+        for row in arr {
+            let time = (row["t"] ?? "").trimmingCharacters(in: .whitespaces)
+            let desc = clean(row["d"] ?? "")
+            guard !time.isEmpty, desc.count >= 2 else { continue }
+            if desc.contains("订单号") || desc.contains("实付") { continue }
+            if isNoise(desc) { continue }
+            events.append(ShipEvent(id: events.count + 1, time: time, desc: desc))
+        }
+        return events
+    }
+
+    /// 兜底：只按 innerText 有界配对（状态行必须紧贴在这一条时间的前 4 行内）。
+    private static func eventsFromText(_ text: String) -> [ShipEvent] {
+        let lines = text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
         var lastDate = ""
         var timeAt: [Int: String] = [:]
         for (i, line) in lines.enumerated() {
@@ -90,63 +148,46 @@ enum JdPCDetail {
             }
         }
 
-        // 第二遍：按「块」切。京东详情页是「状态 → 描述 → 时间」竖排，
-        // 所以每行时间之前、上一个时间之后的那几行，才属于这条物流。
-        // （旧写法是「时间上下各找一行状态」，会把下一条的状态抢过来、把描述整段丢掉，
-        //   「仓库处理中 / 预计 11 月 30 日送达」这种节点就是这么消失的。）
         var events: [ShipEvent] = []
-        var id = 0
-        var cursor = 0
-        let timeIndices = timeAt.keys.sorted()
-        for ti in timeIndices {
-            guard let time = timeAt[ti] else { continue }
-            var block = lines[cursor..<ti].filter { !isNoise($0) }
-            cursor = ti + 1
+        for (i, line) in lines.enumerated() {
+            guard let time = timeAt[i] else { continue }
 
-            // 有的页面把描述写在时间之后（「派送中」→ 时间 → 描述），块为空时补一次
-            if block.isEmpty, ti + 1 < lines.count, timeAt[ti + 1] == nil,
-               !isNoise(lines[ti + 1]) {
-                block = [lines[ti + 1]]
-            }
-            guard !block.isEmpty else { continue }
-
-            var status = ""
-            var descs: [String] = []
-            for line in block {
-                if status.isEmpty && isStatusLine(line) {
-                    status = line
-                } else {
-                    descs.append(line)
+            // A. 自带时间的描述行：「14:14:38 正在长途运输中…」
+            if line.range(of: #"^20\d{2}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}"#, options: .regularExpression) == nil,
+               let r2 = line.range(of: #"^\d{2}:\d{2}:\d{2}"#, options: .regularExpression) {
+                let rest = clean(String(line[r2.upperBound...]))
+                if rest.count >= 4 {
+                    events.append(ShipEvent(id: events.count + 1, time: time, desc: rest))
+                    continue
                 }
             }
-            let body = descs.joined(separator: " ")
-            let desc: String
-            if status.isEmpty {
-                desc = body
-            } else if body.isEmpty {
-                desc = status
-            } else {
-                desc = status + " " + body
+
+            // B. 状态行 + 描述：状态必须在这一条时间上方的 4 行内，描述是两者之间的行。
+            var statusIndex: Int?
+            var j = i - 1
+            var steps = 0
+            while j >= 0 && steps < 4 {
+                if timeAt[j] != nil || isNoise(lines[j]) { break }
+                if isStatusLine(lines[j]) { statusIndex = j; break }
+                steps += 1
+                j -= 1
             }
+            guard let si = statusIndex else { continue }
+
+            var descs: [String] = [lines[si]]
+            if si + 1 < i {
+                for k in (si + 1)..<i {
+                    let l = clean(lines[k])
+                    if l.count < 2 || isNoise(l) { continue }
+                    descs.append(l)
+                }
+            }
+            let desc = clean(descs.joined(separator: " "))
             guard desc.count >= 2 else { continue }
-
-            // 列表页文本里「订单号：」+ 下单时间那种残句，以前被拼成了假轨迹，这里一律丢掉
             if desc.contains("订单号") || desc.contains("实付") { continue }
-
-            id += 1
-            events.append(ShipEvent(id: id, time: time, desc: desc))
+            events.append(ShipEvent(id: events.count + 1, time: time, desc: desc))
         }
-
-        // 新→旧；同一条重复出现时只留一条
-        events.sort { timeKey($0.time) > timeKey($1.time) }
-        var seen = Set<String>()
-        events = events.filter { seen.insert($0.time + "|" + $0.desc).inserted }
-        // id 重新编号，保证第一眼看到的是最新一条
-        out.events = events.enumerated().map { ShipEvent(id: $0.offset + 1, time: $0.element.time, desc: $0.element.desc) }
-        if let first = out.events.first {
-            out.statusRaw = String(first.desc.prefix(6))
-        }
-        return out
+        return events
     }
 
     /// 「2026-11-17 10:49:16」→ 可比大小的数字串；只有时间的补一个 0，排到最后去。

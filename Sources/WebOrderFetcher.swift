@@ -1181,11 +1181,16 @@ final class WebOrderFetcher: NSObject {
     private(set) var lastDetailDiag = ""
     /// 这一轮有没有真的点到「订单详情」——没点到就别再拿裸 URL 去撞一次（必被弹回列表）
     private(set) var lastDetailClicked = false
+    /// 详情页的物流时间线，按 DOM 一行一条抽出来（JSON 数组：[{t: 时间, d: 这一行的文字}]）。
+    /// 只靠 innerText 切块会连页头页脚的导航一起吞进去（0.36.60 就吞成了「提交订单 京东首页 你好，请登录…」），
+    /// 所以这里从 DOM 里找「整格就是时间」的叶子节点，再把它的父容器文字带回来。
+    private(set) var lastDetailRows = ""
 
     func jdPCDetailByClick(orderNo: String, cookieHeader: String,
                            slot: String = "detail-jd-bg", wait: Double = 16) async -> String {
         lastDetailImage = ""
         lastDetailClicked = false
+        lastDetailRows = ""
         var diag: [String] = []
         lastDetailDiag = ""
         guard let target = URL(string: "https://order.jd.com/center/list.action") else { return "ERR URL" }
@@ -1228,6 +1233,7 @@ final class WebOrderFetcher: NSObject {
                     if later.count > best.count { best = later }
                 }
                 lastDetailImage = (try? await wv.evaluateJavaScript(Self.jdDetailImageJS)) as? String ?? ""
+                lastDetailRows = (try? await wv.evaluateJavaScript(Self.jdDetailTrackJS)) as? String ?? ""
                 lastDetailDiag = diag.joined(separator: "·") + "·进了详情页"
                 return "200|\(lastHref)|\(best)"
             }
@@ -1281,6 +1287,42 @@ final class WebOrderFetcher: NSObject {
         lastDetailDiag = diag.joined(separator: "·") + "·停在 \(lastHref)"
         return "ERR 没跳进详情页（正文 \(lastText.count) 字，当前 \(lastHref)）"
     }
+
+    /// 详情页的物流时间线：从 DOM 里一条一条抽，而不是切 innerText。
+    ///
+    /// 老版详情页（details.jd.com）的时间线是一张表，每行的「时间」单独占一格。
+    /// 所以这里找「整格文字就是一个完整时间」的叶子节点，再往上摸到「比时间多几个字」的
+    /// 那一层容器，把它当成这一条物流的正文。这样页头、面包屑、页脚导航天然被排除，
+    /// 不会再出现「提交订单 京东首页 你好，请登录…」这种把整页吞进去的行。
+    private static let jdDetailTrackJS = #"""
+    (function(){
+      var out = [];
+      var seen = {};
+      var timeRe = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}$/;
+      var nodes = document.querySelectorAll('td,div,span,p,li,em,strong');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el.children && el.children.length) continue;
+        var t = (el.innerText || '').trim();
+        if (!timeRe.test(t)) continue;
+        var p = el;
+        var body = '';
+        for (var k = 0; k < 6 && p && p.parentElement; k++) {
+          p = p.parentElement;
+          var txt = (p.innerText || '').trim();
+          if (txt.length > t.length + 3) { body = txt; break; }
+        }
+        if (!body) continue;
+        body = body.split(t).join(' ').replace(/\s+/g, ' ').trim();
+        if (body.length < 2) continue;
+        var key = t + '|' + body;
+        if (seen[key]) continue;
+        seen[key] = 1;
+        out.push({ t: t, d: body.slice(0, 300) });
+      }
+      return JSON.stringify(out.slice(0, 40));
+    })()
+    """#
 
     /// 详情页上的商品主图：取第一张 360buyimg 且宽度够大的，跳过图标/logo/占位。
     /// 详情页上的商品主图。details.jd.com 那页信息齐全，但页面上也混着「桌面版」「logo」这类小图标，

@@ -575,7 +575,8 @@ struct LogisticsSheet: View {
             return
         }
         // 详情页原样落盘（带 URL，方便一眼看出这次是不是真的进了 details.jd.com）
-        let dumpHead = "【版本】\(OrderClient.appVersion())\n【详情URL】\(detail.url)\n【字数】\(detail.text.count)\n【诊断】\(detail.diag)\n\n"
+        let rowsCount = (detail.rows.data(using: .utf8).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [[String: String]] } ?? []).count
+        let dumpHead = "【版本】\(OrderClient.appVersion())\n【详情URL】\(detail.url)\n【字数】\(detail.text.count)\n【轨迹行】\(rowsCount)\n【诊断】\(detail.diag)\n\n"
         try? (dumpHead + detail.text).data(using: .utf8)?
             .write(to: OrderClient.jdDetailFile(for: .jd), options: .atomic)
         // 物流详情只认 details.jd.com 那一页。落在订单列表页说明根本没点进去 ——
@@ -600,7 +601,7 @@ struct LogisticsSheet: View {
         }
         // 详情页版式固定（状态一行、时间一行、描述若干行），先按 JdPCDetail 解析；
         // 老的那套「淘宝式」文本解析只作兜底，免得两边都空。
-        let jdParsed = JdPCDetail.parse(capText)
+        let jdParsed = JdPCDetail.parse(capText, rowsJSON: detail.rows)
         let parsed = TaobaoJdParser.parseJdLogistics(text: capText, payloadJSON: "")
         events = jdParsed.events.isEmpty ? parsed.events : jdParsed.events
         tracking = jdParsed.trackingNo.isEmpty ? parsed.tracking : jdParsed.trackingNo
