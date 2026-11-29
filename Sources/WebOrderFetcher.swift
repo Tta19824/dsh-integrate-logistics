@@ -1515,10 +1515,52 @@ final class WebOrderFetcher: NSObject {
             fire(btn);
             return pfx + tagName + '|CLICK|' + (href ? href.slice(0, 60) : 'nohref') + '|rowlen=' + rowLen;
           }
+          // 策略零（最准）：京东电脑版订单卡片的「订单详情」是 <div class="detailLink-<hash>">
+          // 这类元素，处理函数挂在行内 onclick 上，而且它外面还包着几层正文同样叫「订单详情」
+          // 的容器 —— 以前按文字命中会先选中外层容器，事件派发在外层，永远不触发。
+          // 所以这里直接按 class 前缀找，再调它自己的 onclick。
+          function byClass(doc){
+            var links = doc.querySelectorAll('[class*="detailLink"],[class*="detail-link"],[class*="detailBtn"],[class*="detail-btn"]');
+            for (var i = 0; i < links.length; i++) {
+              var el = links[i];
+              var p = el;
+              var inRow = false;
+              for (var d = 0; d < 8 && p; d++) {
+                if (((p.innerText || '') + '').indexOf(no) >= 0) { inRow = true; break; }
+                p = p.parentElement;
+              }
+              if (!inRow) continue;
+              if (typeof el.onclick === 'function') {
+                try { el.onclick(); return 'LINK|OC0'; } catch (x) {}
+              }
+              try { el.click(); } catch (x) {}
+              fire(el);
+              return 'LINK|CLICK';
+            }
+            return '';
+          }
+          // 策略零之前先试：哪个都行（不要求同一行）—— 单页只显示少量订单时更稳
+          function byClassLoose(doc){
+            var links = doc.querySelectorAll('[class*="detailLink"],[class*="detail-link"]');
+            if (!links.length) return '';
+            var el = links[0];
+            if (typeof el.onclick === 'function') {
+              try { el.onclick(); return 'LINKX|OC0'; } catch (x) {}
+            }
+            try { el.click(); } catch (x) {}
+            fire(el);
+            return 'LINKX|CLICK';
+          }
+          try {
+            var loose = byClassLoose(document);
+            if (loose) return loose;
+          } catch (x) {}
           var list = docs();
           var report = [];
           for (var f = 0; f < list.length; f++) {
             var doc = list[f];
+            var zero = byClass(doc);
+            if (zero) return (f > 0 ? 'F' + f + '|' : '') + zero;
             var nodes = doc.querySelectorAll('div,li,tr,section,tbody,table');
             var bestBtn = null, bestLen = 1e9, row = null, rowLen = 1e9;
             for (var i = 0; i < nodes.length; i++) {
