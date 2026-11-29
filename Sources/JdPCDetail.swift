@@ -18,13 +18,27 @@ enum JdPCDetail {
     /// 不加这层过滤会把收货地址当成一条物流。
     private static let eventWords = [
         "已签收", "签收", "待取件", "取件", "派送", "配送", "运输", "出库", "提交订单",
-        "发货", "揽收", "到达", "投递", "自提", "提醒", "异常"
+        "发货", "揽收", "到达", "投递", "自提", "提醒", "异常",
+        "仓库", "拣货", "处理中", "待出库", "已下单", "下单", "打包", "送达", "备货", "已取件"
     ]
 
-    /// 详情页的状态行都很短（「已签收 取件码 15-6-2127」「待取件」「派送中」）。
+    /// 页头/表格里的字段行，不是物流节点。
+    private static let noisePrefixes = [
+        "收货地址", "订单号", "订单编号", "实付", "配送方式", "承运人", "运单号",
+        "期望", "提货码", "打印", "确认收货", "查看发票", "申请退款", "再次购买",
+        "优惠", "发票", "支付", "合计", "订单详情", "物流信息", "金额"
+    ]
+
+    private static func isNoise(_ s: String) -> Bool {
+        noisePrefixes.contains { s.hasPrefix($0) }
+    }
+
+    /// 详情页的状态行都很短（「已签收 取件码 15-6-2127」「待取件」「派送中」「仓库处理中」）。
     /// 描述行长得多，单独成段的描述不带状态词，靠长度区分。
+    /// 「预计 11 月 30 日(周一)送达」虽然带「送达」，但它是仓库节点的备注，当描述处理。
     private static func isStatusLine(_ s: String) -> Bool {
         guard s.count <= 24 else { return false }
+        if s.hasPrefix("预计") || s.hasPrefix("您的") { return false }
         return eventWords.contains { s.contains($0) }
     }
 
@@ -55,7 +69,8 @@ enum JdPCDetail {
            code.count >= 5 {
             out.pickupCode = code
         }
-        if let no = HTMLTools.firstMatch(#"运单号\s*[:：]?\s*([A-Za-z0-9]{8,25})"#, in: text) {
+        // 京东的写法有三种：「运单号 JT…」「运单号：JT…」「运单号为 JT…」
+        if let no = HTMLTools.firstMatch(#"运单号\s*(?:为|是)?\s*[:：]?\s*([A-Za-z0-9]{8,25})"#, in: text) {
             out.trackingNo = no
         }
         // 详情页「配送信息」里写的是「配送方式：京东快递」，后面还跟着一个「快递咨询」的链接，
@@ -64,7 +79,7 @@ enum JdPCDetail {
             out.carrier = carrier
         }
 
-        // 第一遍：认出所有「整行就是时间」的行，得到每行的完整时间。
+        // 第一遍：认出所有带时间的行，得到每行的完整时间。
         var lastDate = ""
         var timeAt: [Int: String] = [:]
         for (i, line) in lines.enumerated() {
@@ -75,74 +90,57 @@ enum JdPCDetail {
             }
         }
 
-        // 详情页有一类行是「14:14:38 正在长途运输中…」，日期单独写在**下一行**。
-        // 倒着扫一遍，记住每行之后最近的一个完整日期，给这类行补日子。
-        var upcomingDate: [Int: String] = [:]
-        var upcoming = ""
-        for i in stride(from: lines.count - 1, through: 0, by: -1) {
-            if let t = timeAt[i], t.count >= 10 { upcoming = String(t.prefix(10)) }
-            upcomingDate[i] = upcoming
-        }
-
-        var usedStatus = Set<Int>()
+        // 第二遍：按「块」切。京东详情页是「状态 → 描述 → 时间」竖排，
+        // 所以每行时间之前、上一个时间之后的那几行，才属于这条物流。
+        // （旧写法是「时间上下各找一行状态」，会把下一条的状态抢过来、把描述整段丢掉，
+        //   「仓库处理中 / 预计 11 月 30 日送达」这种节点就是这么消失的。）
         var events: [ShipEvent] = []
         var id = 0
+        var cursor = 0
+        let timeIndices = timeAt.keys.sorted()
+        for ti in timeIndices {
+            guard let time = timeAt[ti] else { continue }
+            var block = lines[cursor..<ti].filter { !isNoise($0) }
+            cursor = ti + 1
 
-        for (i, line) in lines.enumerated() {
-            // A. 自带时间的描述行（时间 + 正文）：「14:14:38 正在长途运输中…」。
-            //    注意京东渲染出来的 innerText 里时间与正文之间**不一定有空格**（有时直接粘在一起），
-            //    所以这里只认行首的 HH:MM:SS，后面剩下什么都当描述；纯时间行没有描述会自动落到 B。
-            if let r = line.range(of: #"^\d{2}:\d{2}:\d{2}"#, options: .regularExpression) {
-                let timePart = String(line[r])
-                let desc = String(line[r.upperBound...]).trimmingCharacters(in: .whitespaces)
-                if desc.count >= 4 {
-                    let date = upcomingDate[i] ?? ""
-                    id += 1
-                    events.append(ShipEvent(id: id,
-                                            time: date.isEmpty ? timePart : date + " " + timePart,
-                                            desc: desc))
-                    continue
+            // 有的页面把描述写在时间之后（「派送中」→ 时间 → 描述），块为空时补一次
+            if block.isEmpty, ti + 1 < lines.count, timeAt[ti + 1] == nil,
+               !isNoise(lines[ti + 1]) {
+                block = [lines[ti + 1]]
+            }
+            guard !block.isEmpty else { continue }
+
+            var status = ""
+            var descs: [String] = []
+            for line in block {
+                if status.isEmpty && isStatusLine(line) {
+                    status = line
+                } else {
+                    descs.append(line)
                 }
             }
+            let body = descs.joined(separator: " ")
+            let desc: String
+            if status.isEmpty {
+                desc = body
+            } else if body.isEmpty {
+                desc = status
+            } else {
+                desc = status + " " + body
+            }
+            guard desc.count >= 2 else { continue }
 
-            // B. 纯时间行：状态行通常紧挨在上面（京东是「状态在上、时间在下」），
-            //    少数情况在下面（「派送中」写在时间之后的那一行）。
-            guard let time = timeAt[i] else { continue }
-            var statusIndex: Int?
-            for candidate in [i - 1, i + 1] {
-                guard candidate >= 0, candidate < lines.count,
-                      !usedStatus.contains(candidate),
-                      timeAt[candidate] == nil else { continue }
-                if isStatusLine(lines[candidate]) { statusIndex = candidate; break }
-            }
-            guard let si = statusIndex else { continue }
-            usedStatus.insert(si)
+            // 列表页文本里「订单号：」+ 下单时间那种残句，以前被拼成了假轨迹，这里一律丢掉
+            if desc.contains("订单号") || desc.contains("实付") { continue }
 
-            var status = lines[si]
-            var extra = ""
-            // 「已签收 取件码 15-6-2127」：状态要干净，取件码单独带回描述里
-            if let r = status.range(of: "取件码") {
-                extra = String(status[r.lowerBound...])
-                status = String(status[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
-            }
-            // 时间下一行如果是一段描述，拼进去（「派送中」+「您的订单正在配送途中…」）
-            let next = i + 1
-            if next < lines.count, next != si, timeAt[next] == nil,
-               !isStatusLine(lines[next]),
-               lines[next].count >= 8,
-               lines[next].range(of: #"^\d{2}:\d{2}:\d{2}"#, options: .regularExpression) == nil {
-                let cand = lines[next]
-                extra = extra.isEmpty ? cand : extra + " " + cand
-            }
-            let desc = extra.isEmpty ? status : "\(status) \(extra)"
             id += 1
             events.append(ShipEvent(id: id, time: time, desc: desc))
         }
 
-        // 列表页文本里「订单号：」+ 下单时间那种残句，以前被拼成了假轨迹，这里一律丢掉
-        events = events.filter { !$0.desc.contains("订单号") && !$0.desc.contains("实付") && $0.desc.count >= 2 }
-        // 新的在最上面：卡片上的物流条只显示第一条，顺序错了就会显示「商品出库」这种最旧的
+        // 新→旧；同一条重复出现时只留一条
         events.sort { timeKey($0.time) > timeKey($1.time) }
+        var seen = Set<String>()
+        events = events.filter { seen.insert($0.time + "|" + $0.desc).inserted }
         // id 重新编号，保证第一眼看到的是最新一条
         out.events = events.enumerated().map { ShipEvent(id: $0.offset + 1, time: $0.element.time, desc: $0.element.desc) }
         if let first = out.events.first {
