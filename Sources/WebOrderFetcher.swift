@@ -1267,6 +1267,10 @@ final class WebOrderFetcher: NSObject {
         }
         // 点不进去时把「那一行」的 HTML 带回诊断里 —— 有这段就能看到按钮到底是 <a>、
         // 是 <div onclick>，还是被套在别的控件里，不用再靠猜。
+        if let probe = (try? await wv.evaluateJavaScript(Self.jdDetailProbeJS(orderNo: orderNo))) as? String,
+           !probe.isEmpty {
+            diag.append(probe)
+        }
         if let rowHTML = (try? await wv.evaluateJavaScript("(window.__dshJdRow||'')")) as? String,
            !rowHTML.isEmpty {
             let flat = rowHTML
@@ -1309,6 +1313,36 @@ final class WebOrderFetcher: NSObject {
       return best;
     })()
     """#
+    /// 点不进去时用的探针：把「订单详情」这类按钮的真实结构、以及页面最近发出的
+    /// 相关请求（可能是拿 PassKey 的接口）带回来 —— 有这些就能直接调接口，不必靠点。
+    private static func jdDetailProbeJS(orderNo: String) -> String {
+        """
+        (function(){
+          var out = [];
+          function txt(e){ return ((e.innerText || '') + '').replace(/\\s+/g, ' ').trim(); }
+          var words = ['订单详情', '查看物流', '查看详情', '物流信息'];
+          var all = document.querySelectorAll('a,button,span,div,li');
+          for (var i = 0; i < all.length && out.length < 4; i++) {
+            var s = txt(all[i]);
+            if (words.indexOf(s) < 0) continue;
+            var href = all[i].getAttribute ? (all[i].getAttribute('href') || '') : '';
+            var cls = all[i].getAttribute ? (all[i].getAttribute('class') || '') : '';
+            var oc = typeof all[i].onclick === 'function' ? 1 : 0;
+            out.push(all[i].tagName + '|cls=' + cls.slice(0, 40) + '|href=' + href.slice(0, 40) + '|oc=' + oc);
+          }
+          var res = [];
+          try {
+            var es = performance.getEntriesByType('resource');
+            for (var j = es.length - 1; j >= 0 && res.length < 3; j--) {
+              var u = es[j].name || '';
+              if (/passkey|detail|orderdetail|getkey/i.test(u)) res.push(u.slice(0, 80));
+            }
+          } catch (x) {}
+          return 'BTNS[' + out.join(' ; ') + '] REQ[' + res.join(' ; ') + ']';
+        })()
+        """
+    }
+
     /// 在渲染后的 DOM 里找「带 PassKey 的详情链接」。
     /// 详情页的 PassKey 是列表页 JS 生成的，只存在于渲染后的 DOM 里，不在 HTTP 返回的 HTML 里。
     private static let jdPassKeyScanJS = #"""
@@ -1341,6 +1375,18 @@ final class WebOrderFetcher: NSObject {
 
     /// 
     /// 把 window.open / target=_blank 改成同标签跳转，否则 WKWebView 里点了没反应。
+    /// 页面级 window.open 劫持（atDocumentStart 注入，比点完再补更可靠）
+    private static let jdWindowOpenAtStart = #"""
+    (function(){
+      try {
+        var realOpen = window.open;
+        window.open = function(u){
+          if (u) { try { window.location.href = u; } catch (x) {} return null; }
+          return realOpen ? realOpen.apply(window, arguments) : null;
+        };
+      } catch (x) {}
+    })()
+    """#
     private static let jdOpenHijackJS = #"""
     (function(){
       try {
@@ -1412,7 +1458,7 @@ final class WebOrderFetcher: NSObject {
           var no = '\(orderNo)';
           function txt(e){ return ((e.innerText || '') + '').replace(/\\s+/g, ' ').trim(); }
           function fire(e){
-            ['mouseover','mousedown','mouseup','click'].forEach(function(k){
+            ['pointerover','pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(k){
               try {
                 e.dispatchEvent(new MouseEvent(k, {bubbles:true, cancelable:true, view:window}));
               } catch (x) {}
@@ -1615,6 +1661,11 @@ final class WebOrderFetcher: NSObject {
         cfg.allowsInlineMediaPlayback = true
         cfg.userContentController.addUserScript(
             WKUserScript(source: hookScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        )
+        // window.open 在 WKWebView 里要「用户手势」，合成点击不算手势，所以京东「订单详情」
+        // 若用 window.open 打开，点了也永远没反应。页面一加载就改成同标签跳转。
+        cfg.userContentController.addUserScript(
+            WKUserScript(source: Self.jdWindowOpenAtStart, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
         let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: desktop ? 1180 : 390,
                                          height: desktop ? 900 : 820), configuration: cfg)
