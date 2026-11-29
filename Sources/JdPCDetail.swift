@@ -25,7 +25,8 @@ enum JdPCDetail {
     private static let noisePrefixes = [
         "收货地址", "订单号", "订单编号", "实付", "配送方式", "承运人", "运单号",
         "期望", "提货码", "打印", "确认收货", "查看发票", "申请退款", "再次购买",
-        "优惠", "发票", "支付", "合计", "订单详情", "物流信息", "金额"
+        "优惠", "发票", "支付", "合计", "订单详情", "物流信息", "金额", "付款时间",
+        "下单时间", "付款方式", "运费"
     ]
 
     /// 整页导航/页脚的文字，混进某一条物流里就删掉。
@@ -122,8 +123,13 @@ enum JdPCDetail {
         var events: [ShipEvent] = []
         for row in arr {
             let time = (row["t"] ?? "").trimmingCharacters(in: .whitespaces)
-            let desc = clean(row["d"] ?? "")
+            var raw = row["d"] ?? ""
+            // 行正文里本来就带着时间戳（DOM 抽出来的是整行文字），去掉它再清洗
+            if !time.isEmpty { raw = raw.replacingOccurrences(of: time, with: " ") }
+            let desc = clean(raw)
             guard !time.isEmpty, desc.count >= 2 else { continue }
+            // 「付款时间：」「订单编号：」这种只有标签没有内容的行，不是物流节点
+            if desc.count <= 8, desc.hasSuffix("：") || desc.hasSuffix(":") { continue }
             if desc.contains("订单号") || desc.contains("实付") { continue }
             if isNoise(desc) { continue }
             events.append(ShipEvent(id: events.count + 1, time: time, desc: desc))

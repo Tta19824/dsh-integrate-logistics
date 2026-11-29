@@ -1234,6 +1234,9 @@ final class WebOrderFetcher: NSObject {
                 }
                 lastDetailImage = (try? await wv.evaluateJavaScript(Self.jdDetailImageJS)) as? String ?? ""
                 lastDetailRows = (try? await wv.evaluateJavaScript(Self.jdDetailTrackJS)) as? String ?? ""
+                let rowCount = (lastDetailRows.data(using: .utf8)
+                    .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [[String: String]] } ?? []).count
+                diag.append("轨迹行 \(rowCount)")
                 lastDetailDiag = diag.joined(separator: "·") + "·进了详情页"
                 return "200|\(lastHref)|\(best)"
             }
@@ -1290,35 +1293,45 @@ final class WebOrderFetcher: NSObject {
 
     /// 详情页的物流时间线：从 DOM 里一条一条抽，而不是切 innerText。
     ///
-    /// 老版详情页（details.jd.com）的时间线是一张表，每行的「时间」单独占一格。
-    /// 所以这里找「整格文字就是一个完整时间」的叶子节点，再往上摸到「比时间多几个字」的
-    /// 那一层容器，把它当成这一条物流的正文。这样页头、面包屑、页脚导航天然被排除，
-    /// 不会再出现「提交订单 京东首页 你好，请登录…」这种把整页吞进去的行。
+    /// 做法：先在整页里找「含时间戳最多、文字最短」的那个容器（= 物流时间线本身，
+    /// 页头页脚没有时间戳所以永远选不上），再在这个容器里取 `tr/li/dd` 这种「行」，
+    /// 每个行里恰好一个时间戳的那一行就是一条物流。时间不一定单独占一格
+    /// （0.36.61 就是假设它单独占一格，结果只捞到「付款时间：」一行），
+    /// 所以这里改成「行内正文里出现一次时间」就算。
     private static let jdDetailTrackJS = #"""
     (function(){
+      var tsRe = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/;
+      var tsAll = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/g;
+      function cnt(s){ var m = s.match(tsAll); return m ? m.length : 0; }
+      var nodes = document.querySelectorAll('tr,li,dd,div,section');
+      var best = null;
+      for (var i = 0; i < nodes.length; i++) {
+        var t = (nodes[i].innerText || '').trim();
+        var c = cnt(t);
+        if (c < 2) continue;
+        if (!best || t.length < best.len) best = { el: nodes[i], len: t.length };
+      }
+      var root = best ? best.el : document.body;
       var out = [];
       var seen = {};
-      var timeRe = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}$/;
-      var nodes = document.querySelectorAll('td,div,span,p,li,em,strong');
-      for (var i = 0; i < nodes.length; i++) {
-        var el = nodes[i];
-        if (el.children && el.children.length) continue;
-        var t = (el.innerText || '').trim();
-        if (!timeRe.test(t)) continue;
-        var p = el;
-        var body = '';
-        for (var k = 0; k < 6 && p && p.parentElement; k++) {
-          p = p.parentElement;
-          var txt = (p.innerText || '').trim();
-          if (txt.length > t.length + 3) { body = txt; break; }
-        }
-        if (!body) continue;
-        body = body.split(t).join(' ').replace(/\s+/g, ' ').trim();
-        if (body.length < 2) continue;
-        var key = t + '|' + body;
-        if (seen[key]) continue;
-        seen[key] = 1;
-        out.push({ t: t, d: body.slice(0, 300) });
+      function push(el){
+        var s = (el.innerText || '').trim();
+        if (cnt(s) !== 1) return;
+        var m = s.match(tsRe);
+        if (!m) return;
+        var t = m[0];
+        var d = s.split(t).join(' ').replace(/\s+/g, ' ').trim();
+        if (d.length < 2) return;
+        var k = t;
+        if (seen[k]) return;
+        seen[k] = 1;
+        out.push({ t: t, d: d.slice(0, 300) });
+      }
+      var cands = root.querySelectorAll('tr,li,dd');
+      for (var j = 0; j < cands.length; j++) push(cands[j]);
+      if (out.length < 2) {
+        var more = root.querySelectorAll('div,section,p');
+        for (var k = 0; k < more.length; k++) push(more[k]);
       }
       return JSON.stringify(out.slice(0, 40));
     })()
