@@ -670,7 +670,7 @@ final class WebOrderFetcher: NSObject {
               m: r ? String(r.m || '') : '',
               u: String(a[i].u || '').slice(0, 180),
               n: b.length,
-              h: b.slice(0, 140).replace(/\s+/g, ' ')
+              h: b.slice(0, 140).replace(/\\s+/g, ' ')
             });
           }
           var text = document.body ? String(document.body.innerText || '') : '';
@@ -1401,7 +1401,7 @@ final class WebOrderFetcher: NSObject {
         """
         (function(){
           var no = '\(orderNo)';
-          function txt(e){ return ((e.innerText || '') + '').replace(/\s+/g, ' ').trim(); }
+          function txt(e){ return ((e.innerText || '') + '').replace(/\\s+/g, ' ').trim(); }
           function fire(e){
             ['mouseover','mousedown','mouseup','click'].forEach(function(k){
               try {
