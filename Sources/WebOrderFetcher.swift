@@ -1551,10 +1551,6 @@ final class WebOrderFetcher: NSObject {
             fire(el);
             return 'LINKX|CLICK';
           }
-          try {
-            var loose = byClassLoose(document);
-            if (loose) return loose;
-          } catch (x) {}
           var list = docs();
           var report = [];
           for (var f = 0; f < list.length; f++) {
@@ -1598,6 +1594,11 @@ final class WebOrderFetcher: NSObject {
               report.push('F' + f + '|no=' + no + '|has详情=' + (has ? 1 : 0));
             }
           }
+          // 兜底：页面上只有一张卡时，按订单号对不上也能点（多单时前面的按行定位已经命中）
+          try {
+            var loose = byClassLoose(document);
+            if (loose) return loose;
+          } catch (x) {}
           return 'BTN0|' + report.join(' || ');
         })()
         """
