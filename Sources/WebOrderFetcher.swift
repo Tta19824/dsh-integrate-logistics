@@ -1545,18 +1545,26 @@ final class WebOrderFetcher: NSObject {
               if (cand.indexOf('360buyimg.com') < 0) continue;
               if (cand.indexOf('blank') >= 0 || cand.indexOf('loading') >= 0 || cand.indexOf('default') >= 0) continue;
               if (cand.indexOf('icon') >= 0 || cand.indexOf('logo') >= 0 || cand.indexOf('sprite') >= 0) continue;
-              if (im.naturalWidth > 0 && im.naturalWidth < 60) continue;
-              var p2 = im;
-              for (var up2 = 0; up2 < 9 && p2; up2++) {
+              var w0 = im.naturalWidth || im.width || 0;
+              if (w0 > 0 && w0 < 80) continue;
+              // 往上找「卡片」：找到第一个正文里带订单号、且正文不长的祖先就停。
+              // 0.36.45 及以前不判长度，页头那个狗头 logo 一路爬到整页容器，
+              // 整页正文里当然有订单号 → 于是把京东自己的 logo 绑成了商品图。
+              var p2 = im.parentElement, hitNo = null;
+              for (var up2 = 0; up2 < 8 && p2; up2++) {
+                var t2 = p2.innerText || '';
+                if (t2.length > 600) break;
+                var mb = t2.match(/订单号[^0-9]{0,8}(\\d{9,25})/);
+                if (mb) { hitNo = mb[1]; break; }
                 p2 = p2.parentElement;
-                if (!p2) break;
-                var mb = (p2.innerText || '').match(/订单号[^0-9]{0,8}(\\d{9,25})/);
-                if (mb) {
-                  if (!pics[mb[1]]) pics[mb[1]] = cand;
-                  break;
-                }
               }
+              if (!hitNo) continue;
+              var prev = pics[hitNo];
+              if (!prev || w0 > prev.w) pics[hitNo] = { u: cand, w: w0 };
             }
+            var picsOut = {};
+            for (var key in pics) picsOut[key] = pics[key].u;
+            pics = picsOut;
           } catch (err3) {}
           // 老版详情页（details.jd.com/normal/item.action?orderid=…&PassKey=…）才是信息齐全的那一页，
           // 取件码 / 运单号 / 轨迹时间线都在里面。PassKey 只能从这类链接里捡。

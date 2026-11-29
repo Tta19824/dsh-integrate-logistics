@@ -361,14 +361,14 @@ enum OrderClient {
         if !pcText.isEmpty { pcHeader += "\n【正文 \(pcText.count) 字·开头 800】\n\(String(pcText.prefix(800)))" }
         if !pcRows.isEmpty {
             pcHeader += "\n【解析 \(pcRows.count) 条】"
-                + pcRows.map { "\($0.orderNo)/\($0.statusRaw)/\(String($0.title.prefix(16)))" }.joined(separator: " ｜ ")
+                + pcRows.map { "\($0.orderNo)/\($0.statusRaw)/\(String($0.title.prefix(16)))/图:\(pcPics[$0.orderNo].map { String($0.suffix(32)) } ?? "无")" }.joined(separator: " ｜ ")
         }
         try? (pcHeader + "\n\n---- 正文全文 ----\n" + pcText)
             .data(using: .utf8)?.write(to: jdPCListFile(), options: .atomic)
         // 登录页/错误页也会解析出「1 条」，那种页面的特征是正文很短、压根没有「订单号」。
         // 真订单页哪怕只有一单，正文里一定出现「订单号」这三个字。
         let pcTrustworthy = !pcRows.isEmpty && (pcRows.count >= 2 || pcText.contains("订单号"))
-        let orders = pcTrustworthy ? pcRows.enumerated().map { (index, row) -> Order in
+        let orders = pcTrustworthy ? pcRows.map { (row) -> Order in
             // 图片：列表页 lazyload 抓到的那张是京东自己的占位图，刷新后会在卡片上闪一下，
             // 所以优先用详情页存下来的真图；没有才退回列表页的。
             // 快递公司：列表页根本不带，只能等详情页读到后存进 carrier_cache。
@@ -386,7 +386,10 @@ enum OrderClient {
                   logistics: "",
                   pickupCode: "",
                   carrier: pcCleanCarrier(cachedCarriers[row.orderNo] ?? ""),
-                  imageURL: cachedImgs[row.orderNo] ?? (pcPics[row.orderNo] ?? (index < pcImgs.count ? pcImgs[index] : "")),
+                  // 图片：只认「跟这个订单号绑在一起」的那张（`pcPics`），以及详情页存下来的真图。
+                  // 平铺数组 `pcImgs[index]` 是页面上所有 img 的顺序，第一张就是页头的京东狗头 logo，
+                  // 0.36.45 及以前把它当兜底，于是「图片变成了京东自己的图」。
+                  imageURL: cachedImgs[row.orderNo] ?? (pcPics[row.orderNo] ?? ""),
                   updatedAt: Date())
         } : []
         var out = PcResult()
