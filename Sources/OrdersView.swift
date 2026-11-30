@@ -576,8 +576,11 @@ struct LogisticsSheet: View {
         }
         // 详情页原样落盘（带 URL，方便一眼看出这次是不是真的进了 details.jd.com）
         let rowsCount = (detail.rows.data(using: .utf8).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [[String: String]] } ?? []).count
-        let dumpHead = "【版本】\(OrderClient.appVersion())\n【详情URL】\(detail.url)\n【字数】\(detail.text.count)\n【轨迹行】\(rowsCount)\n【诊断】\(detail.diag)\n\n"
-        try? (dumpHead + detail.text).data(using: .utf8)?
+        var dumpHead = "【版本】\(OrderClient.appVersion())\n【详情URL】\(detail.url)\n【字数】\(detail.text.count)\n【轨迹行】\(rowsCount)\n【诊断】\(detail.diag)\n\n"
+        // 轨迹行偏少时把 DOM 结构附在正文后面，用来一次性看清这页的真实版式（不用再猜）
+        let dom = await WebOrderFetcher.shared.lastDetailDom
+        let dumpBody = detail.text + (dom.isEmpty ? "" : "\n\n---- 轨迹区 HTML（\(dom.count) 字）----\n" + String(dom.prefix(9000)))
+        try? (dumpHead + dumpBody).data(using: .utf8)?
             .write(to: OrderClient.jdDetailFile(for: .jd), options: .atomic)
         // 物流详情只认 details.jd.com 那一页。落在订单列表页说明根本没点进去 ——
         // 那时候列表页的文本里全是「订单号：　+ 下单时间」，硬解只会编出假轨迹。

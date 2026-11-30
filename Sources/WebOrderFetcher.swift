@@ -1191,6 +1191,7 @@ final class WebOrderFetcher: NSObject {
         lastDetailImage = ""
         lastDetailClicked = false
         lastDetailRows = ""
+        lastDetailDom = ""
         var diag: [String] = []
         lastDetailDiag = ""
         guard let target = URL(string: "https://order.jd.com/center/list.action") else { return "ERR URL" }
@@ -1237,6 +1238,10 @@ final class WebOrderFetcher: NSObject {
                 let rowCount = (lastDetailRows.data(using: .utf8)
                     .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [[String: String]] } ?? []).count
                 diag.append("轨迹行 \(rowCount)")
+                // 行数明显偏少时把 DOM 结构也带回来（只这一次，别每次都落 90KB）
+                if rowCount < 4 {
+                    lastDetailDom = (try? await wv.evaluateJavaScript(Self.jdDetailDomJS)) as? String ?? ""
+                }
                 lastDetailDiag = diag.joined(separator: "·") + "·进了详情页"
                 return "200|\(lastHref)|\(best)"
             }
@@ -1300,28 +1305,58 @@ final class WebOrderFetcher: NSObject {
     /// 这样「收货人信息 收货人：… 付款时间：」这种同样带时间戳的资料块会被丢掉。
     private static let jdDetailTrackJS = #"""
     (function(){
-      var tsRe = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/;
+      var tsRe = /(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/;
       var tsAll = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/g;
+      // 互不为子串的一组状态词：用来判断「这个容器里到底装了一条物流，还是装了好几条」
+      var words = ['待取件','已签收','派送中','运输中','已揽收','仓库处理中','已下单','提交订单','已完成','已出库','打包中','拣货完成','待发货','待收货'];
       function cnt(s){ var m = s.match(tsAll); return m ? m.length : 0; }
+      function hits(s){ var n = 0; for (var i = 0; i < words.length; i++) { if (s.indexOf(words[i]) >= 0) n++; } return n; }
       var nodes = document.querySelectorAll('div,li,tr,dd,p,section,article');
-      var best = {};
+      var out = [], seen = {};
       for (var i = 0; i < nodes.length; i++) {
         var s = (nodes[i].innerText || '').trim();
-        if (s.length < 6 || s.length > 260) continue;
+        if (s.length < 6 || s.length > 300) continue;
         if (cnt(s) !== 1) continue;
+        // 只收「一条物流」的容器：正文里只出现一个状态词。
+        // 出现两个以上说明它是把好几条包在一起的父容器（0.36.63 就是被这种父容器坑了：
+        // 「派送中 温馨提示… 08:08:24 … 运输中 到件」被当成一条，时间还用成了 07:58:24）。
+        if (hits(s) !== 1) continue;
         var m = s.match(tsRe);
         if (!m) continue;
-        var t = m[0];
+        var t = m[1];
         var d = s.split(t).join(' ').replace(/\s+/g, ' ').trim();
         if (d.length < 2) continue;
-        var cur = best[t];
-        if (!cur || d.length > cur.d.length) best[t] = { t: t, d: d.slice(0, 300) };
+        // 同一时刻可能有两条（京东会同时发「温馨提示」和「正在为您派送」），
+        // 所以不能只按时间去重，要按「时间 + 正文前 18 字」。
+        var key = t + '|' + d.slice(0, 18);
+        if (seen[key]) continue;
+        seen[key] = 1;
+        out.push({ t: t, d: d.slice(0, 300) });
       }
-      var out = [];
-      for (var k in best) out.push(best[k]);
-      return JSON.stringify(out.slice(0, 40));
+      return JSON.stringify(out.slice(0, 60));
     })()
     """#
+
+    /// 详情页的 DOM 结构（只留时间线候选那几块的外层 HTML）。
+    /// 只有在「抽到的轨迹行明显不够」时才落盘，用来一次性看清这页的真实结构。
+    private static let jdDetailDomJS = #"""
+    (function(){
+      var tsAll = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/g;
+      var nodes = document.querySelectorAll('div,li,tr,dd,section');
+      var best = null;
+      for (var i = 0; i < nodes.length; i++) {
+        var s = (nodes[i].innerText || '').trim();
+        var m = s.match(tsAll);
+        if (m && m.length >= 3) { best = nodes[i]; break; }
+      }
+      var el = best || document.body;
+      var html = el.outerHTML || '';
+      return html.slice(0, 90000);
+    })()
+    """#
+
+    /// 这一轮抽到的详情页 DOM（没抽到就是空）
+    private(set) var lastDetailDom = ""
 
     /// 详情页上的商品主图：取第一张 360buyimg 且宽度够大的，跳过图标/logo/占位。
     /// 详情页上的商品主图。details.jd.com 那页信息齐全，但页面上也混着「桌面版」「logo」这类小图标，
