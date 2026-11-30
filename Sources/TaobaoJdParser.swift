@@ -134,6 +134,19 @@ enum TaobaoJdParser {
                 logistics = (stTitle + stSub).trimmingCharacters(in: .whitespaces)
 
                 let statusRaw = (shop["tradeTitle"] as? String) ?? ""
+                // 淘宝的 tradeTitle 在「签收」这一步是不会变的，一直是「卖家已发货」，
+                // 只有你点「确认收货」或到期自动确认后才变成「交易成功」。
+                // 真正的签收写在 orderStatus.title（「已签收」）里，所以按物流那句再判一次：
+                // 签收 → 当成已完成；但「已放入驿站 / 待取件 / 暂存」这类要留着，那种单还得给你看取件码。
+                var status = tbStatuses[statusRaw] ?? .unknown
+                if status == .shipped || status == .paid || status == .unknown {
+                    let signed = stTitle.contains("已签收") || stTitle.contains("已取件")
+                        || stSub.contains("完成取件") || stSub.contains("已代收")
+                    let waiting = stTitle.contains("待取件") || stTitle.contains("待收货")
+                        || stTitle.contains("派送中") || stTitle.contains("运输中")
+                        || stSub.contains("已放入") || stSub.contains("暂存") || stSub.contains("待取件")
+                    if signed && !waiting { status = .completed }
+                }
                 let day = (shop["createDay"] as? String) ?? ""
                 let clock = (shop["createTime"] as? String) ?? ""
                 var orderTime = day
@@ -150,7 +163,7 @@ enum TaobaoJdParser {
                     title: title,
                     shopName: shopName,
                     amount: amount,
-                    status: tbStatuses[statusRaw] ?? .unknown,
+                    status: status,
                     statusRaw: statusRaw,
                     orderTime: orderTime,
                     logistics: logistics,
