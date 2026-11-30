@@ -78,6 +78,112 @@ enum JdPCDetail {
         return nil
     }
 
+    /// 时间线里会出现的状态名（按长度从长到短匹配，避免「派送」抢了「派送中」）。
+    private static let statusWords = [
+        "仓库处理中", "拣货完成", "打包中", "待取件", "已签收", "派送中", "运输中", "已揽收",
+        "已下单", "已出库", "待发货", "待收货", "提交订单", "已完成"
+    ]
+
+    /// 一行是否「以时间戳开头」，以及它带不带日期。
+    /// 京东这页的三种写法都要认：
+    ///   2026-11-30/周一11:01:53   /  2026-11-29 01:10:46  /  07:58:24
+    private static func timeAtLineStart(_ line: String) -> (date: String, time: String, rest: String)? {
+        let pattern = #"^(\d{4}-\d{2}-\d{2})?(?:[/周][^0-9]{0,2})?(\d{2}:\d{2}:\d{2})"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = line as NSString
+        guard let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        let date = m.range(at: 1).location == NSNotFound ? "" : ns.substring(with: m.range(at: 1))
+        let time = ns.substring(with: m.range(at: 2))
+        let rest = ns.substring(from: m.range.location + m.range.length)
+        return (date, time, rest)
+    }
+
+    private static func isPureStatus(_ line: String) -> Bool {
+        guard line.count <= 6 else { return false }
+        return statusWords.contains { line == $0 || line.hasPrefix($0) }
+    }
+
+    private static func leadingStatus(_ line: String) -> (status: String, rest: String)? {
+        for w in statusWords where line.hasPrefix(w) {
+            return (w, String(line.dropFirst(w.count)))
+        }
+        return nil
+    }
+
+    /// 按行扫「时间戳 → 状态 → 描述」的状态机。这是最贴这一页真实版式的解析方式：
+    /// 一条物流要么写成「时间 / 状态 / 描述」，要么写成「状态 / 描述 / 时间」，
+    /// 还有「08:08:24[锦州市]…正在为您派送」这种时间与描述同一行的。
+    /// 只要遇到下一个时间戳就收上一条，所以页头页脚根本不会被卷进来。
+    static func parseTimeline(_ fullText: String) -> [ShipEvent] {
+        var text = fullText
+        // 只看「货运单号」到「收货人信息」之间这段 —— 上面是订单头，下面是地址/付款/商品表
+        if let a = fullText.range(of: "货运单号"), let b = fullText.range(of: "收货人信息"), a.upperBound < b.lowerBound {
+            text = String(fullText[a.upperBound..<b.lowerBound])
+        } else if let a = fullText.range(of: "送货方式"), let b = fullText.range(of: "收货人信息"), a.upperBound < b.lowerBound {
+            text = String(fullText[a.upperBound..<b.lowerBound])
+        }
+        let lines = text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        struct Draft {
+            var date: String
+            var time: String
+            var status: String
+            var desc: [String]
+        }
+        var events: [ShipEvent] = []
+        var lastDate = ""
+        var cur: Draft?
+        // 京东有几行只有描述、没有状态名（「离开盘锦转运中心」「已进入卖家仓库」），
+        // 这时候沿用上一条的状态，官方 App 也是这么显示的。
+        var lastStatus = ""
+
+        func flush() {
+            guard let c = cur else { return }
+            var descParts = c.desc
+            var status = c.status
+            if status.isEmpty, let first = descParts.first, let lead = leadingStatus(first) {
+                // 状态没单独成行时，从描述开头把它拆出来
+                status = lead.status
+                descParts[0] = lead.rest.trimmingCharacters(in: .whitespaces)
+            }
+            if status.isEmpty { status = lastStatus } else { lastStatus = status }
+            let cleanedDesc = clean(descParts.joined(separator: " "))
+            guard !(status.isEmpty && cleanedDesc.isEmpty) else { return }
+            let desc = [status, cleanedDesc].filter { !$0.isEmpty }.joined(separator: " ")
+            events.append(ShipEvent(id: events.count + 1, time: c.time.isEmpty ? c.date : c.time, desc: desc))
+        }
+
+        for line in lines {
+            if let hit = timeAtLineStart(line) {
+                flush()
+                let date = hit.date.isEmpty ? lastDate : hit.date
+                if !hit.date.isEmpty { lastDate = hit.date }
+                var rest = hit.rest.trimmingCharacters(in: .whitespaces)
+                var status = ""
+                if let lead = leadingStatus(rest) {
+                    status = lead.status
+                    rest = lead.rest.trimmingCharacters(in: .whitespaces)
+                }
+                cur = Draft(date: date, time: date.isEmpty ? hit.time : date + " " + hit.time,
+                            status: status, desc: rest.isEmpty ? [] : [rest])
+                continue
+            }
+            guard var c = cur else { continue }
+            if isPureStatus(line) {
+                c.status = line
+            } else if !isNoise(line) {
+                let l = clean(line)
+                if l.count >= 2 { c.desc.append(l) }
+            }
+            cur = c
+        }
+        flush()
+        return events
+    }
+
     /// - Parameters:
     ///   - text: 详情页的 `document.body.innerText`
     ///   - rowsJSON: 从 DOM 里一条条抽出来的时间线（`[{t,d}]`）；能拿到就优先用它，
@@ -100,9 +206,12 @@ enum JdPCDetail {
             out.carrier = carrier
         }
 
-        var events = eventsFromRows(rowsJSON)
-        if events.isEmpty {
-            events = eventsFromText(text)
+        // 首选：按「时间戳—状态—描述」逐行扫（0.36.66 起）。
+        // 这一页的时间戳带星期（2026-11-30/周一11:01:53），DOM 抽行的方案反而把它漏掉了。
+        var events = parseTimeline(text)
+        if events.count < 2 {
+            let fromRows = eventsFromRows(rowsJSON)
+            events = fromRows.isEmpty ? eventsFromText(text) : fromRows
         }
         // 新→旧；同一条重复出现时只留一条
         events.sort { timeKey($0.time) > timeKey($1.time) }
