@@ -196,6 +196,12 @@ enum JdPCDetail {
            code.count >= 5 {
             out.pickupCode = code
         }
+        // 京东给驿站的另一种凭据：详情页写「取件出示虚拟号码 17897653920-3781」。
+        // 这种单子没有 6 位取件码，但出示这串虚拟号码照样能取，存成「取件凭据」。
+        if out.pickupCode.isEmpty,
+           let v = HTMLTools.firstMatch(#"取件出示虚拟号码\s*[:：]?\s*([0-9]{6,14}(?:-[0-9]{2,6})?)"#, in: text) {
+            out.pickupCode = Order.pickupHintMark + v
+        }
         // 京东的写法有三种：「运单号 JT…」「运单号：JT…」「运单号为 JT…」
         if let no = HTMLTools.firstMatch(#"运单号\s*(?:为|是)?\s*[:：]?\s*([A-Za-z0-9]{8,25})"#, in: text) {
             out.trackingNo = no

@@ -132,6 +132,19 @@ struct Order: Identifiable, Codable, Equatable {
     static func makeID(platform: Platform, orderNo: String) -> String {
         "\(platform.rawValue):\(orderNo)"
     }
+
+    /// 京东 / 拼多多有些驿站不给「取件码」，只给一个能出示的东西：
+    /// 京东是「取件出示虚拟号码 17897653920-3781」，拼多多是「取件出示快递单号后五位 47638」。
+    /// 这类值在库里统一存成 `凭·xxx`（前缀只是内部标记），卡片上显示成「取件凭据 xxx」，
+    /// 免得把虚拟号码冒充成 6 位取件码。
+    static let pickupHintMark = "凭·"
+
+    var pickupLabel: String {
+        if pickupCode.hasPrefix(Order.pickupHintMark) {
+            return "取件凭据 " + String(pickupCode.dropFirst(Order.pickupHintMark.count))
+        }
+        return "取件码 " + pickupCode
+    }
 }
 
 

@@ -1156,6 +1156,12 @@ enum OrderClient {
                 if !info.carrier.isEmpty { result[index].carrier = info.carrier }
                 if !info.pickup.isEmpty { result[index].pickupCode = info.pickup }
                 if !info.logistics.isEmpty { result[index].logistics = info.logistics }
+                // 没有真取件码时，驿站常写「取件出示快递单号后五位 47638」——
+                // 把它当「取件凭据」存下来（前缀 凭·），卡片上就不会空着。
+                if result[index].pickupCode.isEmpty,
+                   let digits = HTMLTools.firstMatch(#"(?:后五位|后5位|尾号)\s*[:：]?\s*([0-9]{4,6})"#, in: info.logistics) {
+                    result[index].pickupCode = Order.pickupHintMark + digits
+                }
             }
         }
         return result

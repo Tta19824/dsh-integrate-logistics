@@ -552,7 +552,11 @@ enum TaobaoJdParser {
 
     private static let tbStatuses: [String: OrderStatus] = [
         "待付款": .unpaid, "等待买家付款": .unpaid, "买家已付款": .paid, "待发货": .paid,
-        "卖家已发货": .shipped, "待收货": .shipped, "已签收": .shipped, "运输中": .shipped,
+        "卖家已发货": .shipped, "待收货": .shipped, "运输中": .shipped,
+        // 「已签收」在淘宝就是「东西到手了」，不该再挂在待收货列表里。
+        // 2026-11-30 实测：京东已签收的单会被过滤掉，淘宝同样的单却一直留在页面上，
+        // 原因是这里把「已签收」映射成了 shipped。
+        "已签收": .completed, "已送达": .completed, "已收货": .completed,
         "交易成功": .completed, "已完成": .completed, "待评价": .completed,
         "交易关闭": .cancelled, "已取消": .cancelled,
         "退款成功": .refunding, "退款中": .refunding

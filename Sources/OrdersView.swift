@@ -226,7 +226,7 @@ struct OrderRow: View {
                     HStack(spacing: 4) {
                         Image(systemName: "shippingbox.fill")
                             .font(.system(size: 9))
-                        Text("取件码 \(order.pickupCode)")
+                        Text(order.pickupLabel)
                             .font(.caption2.bold())
                             .fixedSize()
                     }
