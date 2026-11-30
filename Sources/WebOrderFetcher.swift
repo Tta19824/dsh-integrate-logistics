@@ -1305,33 +1305,51 @@ final class WebOrderFetcher: NSObject {
     /// 这样「收货人信息 收货人：… 付款时间：」这种同样带时间戳的资料块会被丢掉。
     private static let jdDetailTrackJS = #"""
     (function(){
-      var tsRe = /(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/;
-      var tsAll = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/g;
-      // 互不为子串的一组状态词：用来判断「这个容器里到底装了一条物流，还是装了好几条」
-      var words = ['待取件','已签收','派送中','运输中','已揽收','仓库处理中','已下单','提交订单','已完成','已出库','打包中','拣货完成','待发货','待收货'];
-      function cnt(s){ var m = s.match(tsAll); return m ? m.length : 0; }
-      function hits(s){ var n = 0; for (var i = 0; i < words.length; i++) { if (s.indexOf(words[i]) >= 0) n++; } return n; }
-      var nodes = document.querySelectorAll('div,li,tr,dd,p,section,article');
-      var out = [], seen = {};
+      // 京东这页的时间戳有三种写法：
+      //   2026-11-30/周一11:01:53   （带星期）
+      //   2026-11-29 01:10:46       （标准）
+      //   08:08:24                  （只有时分秒，没日期）
+      // 以前只认第二种，结果整页只匹配到「提交订单」一条 —— 0.36.64 就是这么被玩坏的。
+      var T = /(\d{4}-\d{2}-\d{2})[^0-9]{0,8}(\d{2}:\d{2}:\d{2})/g;
+      var words = ['待取件','已签收','派送中','运输中','已揽收','仓库处理中','已下单','已出库','待发货','待收货','提交订单','已完成'];
+      var nodes = document.querySelectorAll('div,section,article,ul,ol');
+      var best = null, bestN = 0;
       for (var i = 0; i < nodes.length; i++) {
         var s = (nodes[i].innerText || '').trim();
-        if (s.length < 6 || s.length > 300) continue;
-        if (cnt(s) !== 1) continue;
-        // 只收「一条物流」的容器：正文里只出现一个状态词。
-        // 出现两个以上说明它是把好几条包在一起的父容器（0.36.63 就是被这种父容器坑了：
-        // 「派送中 温馨提示… 08:08:24 … 运输中 到件」被当成一条，时间还用成了 07:58:24）。
-        if (hits(s) !== 1) continue;
-        var m = s.match(tsRe);
-        if (!m) continue;
-        var t = m[1];
-        var d = s.split(t).join(' ').replace(/\s+/g, ' ').trim();
-        if (d.length < 2) continue;
-        // 同一时刻可能有两条（京东会同时发「温馨提示」和「正在为您派送」），
-        // 所以不能只按时间去重，要按「时间 + 正文前 18 字」。
-        var key = t + '|' + d.slice(0, 18);
-        if (seen[key]) continue;
-        seen[key] = 1;
-        out.push({ t: t, d: d.slice(0, 300) });
+        if (s.length > 6000) continue;
+        T.lastIndex = 0;
+        var m = s.match(T);
+        var n = m ? m.length : 0;
+        if (n > bestN) { bestN = n; best = nodes[i]; }
+      }
+      if (!best || bestN < 2) return '[]';
+      var text = best.innerText || '';
+      var marks = [], mm;
+      T.lastIndex = 0;
+      while ((mm = T.exec(text)) !== null) {
+        marks.push({ time: mm[1] + ' ' + mm[2], start: mm.index, end: mm.index + mm[0].length });
+      }
+      // 时间戳把整段切成一条一条：两条时间戳之间那段文字就是这一条的「状态 + 描述」。
+      // 状态词通常在段首；没有的话沿用上一条的状态（京东有「离开盘锦转运中心」这种只有描述的行）。
+      var out = [], lastStatus = '';
+      for (var k = 0; k < marks.length; k++) {
+        var from = marks[k].end;
+        var to = (k + 1 < marks.length) ? marks[k + 1].start : text.length;
+        var seg = text.slice(from, to).replace(/\s+/g, ' ').trim();
+        var status = '';
+        for (var w = 0; w < words.length; w++) {
+          var at = seg.indexOf(words[w]);
+          if (at >= 0 && at <= 8) { status = words[w]; break; }
+        }
+        if (!status) {
+          for (var w2 = 0; w2 < words.length; w2++) {
+            if (seg.indexOf(words[w2]) >= 0) { status = words[w2]; break; }
+          }
+        }
+        if (status) lastStatus = status;
+        var title = status || lastStatus;
+        if (seg.length < 2 && !title) continue;
+        out.push({ t: marks[k].time, d: ((title ? title + ' ' : '') + seg).slice(0, 300) });
       }
       return JSON.stringify(out.slice(0, 60));
     })()
