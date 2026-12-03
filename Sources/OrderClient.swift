@@ -317,7 +317,7 @@ enum OrderClient {
     /// 电脑版 cookie 太久没被服务端续期（超过 12 小时）就强制渲染一次列表页，
     /// 借这次访问让服务端把 `thor` 换新（`refreshPcCookies`）。
     /// 6 小时内试过就不再试，免得每次刷新都白多花两秒。
-    private static func pcCookieNeedsRenewal() -> Bool {
+    static func pcCookieNeedsRenewal() -> Bool {
         let now = Date().timeIntervalSince1970
         let attempted = UserDefaults.standard.double(forKey: "jd_pc_renew_at")
         guard now - attempted > 6 * 3600 else { return false }
@@ -325,7 +325,20 @@ enum OrderClient {
         return now - at.timeIntervalSince1970 > 12 * 3600
     }
 
-    private static func jdPCRows(cookie: String) async -> PcResult {        let (status, html) = await JdDirect.fetchOrderListHTML(cookie: cookie)
+    /// 京东电脑版页面加载限频：60 秒内只允许开一次隐藏页面。
+    /// 保活、自动刷新、手动刷新会叠在一起，别把同一个列表页连开好几次。
+    /// 返回 true 表示这次允许开。
+    @discardableResult
+    static func jdPageThrottle() -> Bool {
+        let now = Date().timeIntervalSince1970
+        let last = UserDefaults.standard.double(forKey: "jd_page_last_at")
+        guard now - last > 60 else { return false }
+        UserDefaults.standard.set(now, forKey: "jd_page_last_at")
+        return true
+    }
+
+    private static func jdPCRows(cookie: String) async -> PcResult {
+        let (status, html) = await JdDirect.fetchOrderListHTML(cookie: cookie)
         // HTML 直取到的老版页面里常带 `orderid=…&PassKey=…` 的详情链接，先捡一遍
         JdPCLinks.harvest(from: html)
         var pcRows = JdPCList.parse(html: html)
@@ -340,34 +353,39 @@ enum OrderClient {
             // 直取没解析到：可能是 JS 渲染版或者被踢回登录页，让桌面槽渲染一遍再试。
             // 另外一种情况是「cookie 放太久没被服务端续期」—— 这时候就算直取成功了，
             // 也借这次渲染让页面把 thor 换新（refreshPcCookies），否则迟早过期。
-            if pcRows.isEmpty == false {
-                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "jd_pc_renew_at")
-            }
-            let rendered = await WebOrderFetcher.shared.jdPCListRender(cookieHeader: cookie)
-            if rendered.hasPrefix("200|") {
-                let body = String(rendered.dropFirst(4))
-                if let data = body.data(using: .utf8),
-                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    pcText = (obj["t"] as? String) ?? ""
-                    pcImgs = (obj["i"] as? [String]) ?? []
-                    pcPics = (obj["p"] as? [String: String]) ?? [:]
-                    if let links = obj["l"] as? [String: String], !links.isEmpty {
-                        JdPCLinks.save(links)
+            // 限频：60 秒内已经开过页面就跳过渲染，别把同一个列表页连开好几次。
+            if jdPageThrottle() {
+                if pcRows.isEmpty == false {
+                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "jd_pc_renew_at")
+                }
+                let rendered = await WebOrderFetcher.shared.jdPCListRender(cookieHeader: cookie)
+                if rendered.hasPrefix("200|") {
+                    let body = String(rendered.dropFirst(4))
+                    if let data = body.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        pcText = (obj["t"] as? String) ?? ""
+                        pcImgs = (obj["i"] as? [String]) ?? []
+                        pcPics = (obj["p"] as? [String: String]) ?? [:]
+                        if let links = obj["l"] as? [String: String], !links.isEmpty {
+                            JdPCLinks.save(links)
+                        }
+                        if let details = obj["d"] as? [String: String], !details.isEmpty {
+                            JdPCLinks.save(details)
+                        }
+                    } else {
+                        pcText = body
                     }
-                    if let details = obj["d"] as? [String: String], !details.isEmpty {
-                        JdPCLinks.save(details)
+                    let renderedRows = JdPCList.parse(text: pcText)
+                    // 只为续期而渲染时，渲染结果不能比直取差 —— 空了就保留原来的行。
+                    if !renderedRows.isEmpty || pcRows.isEmpty {
+                        pcRows = renderedRows
+                        pcSource = "桌面渲染"
                     }
                 } else {
-                    pcText = body
+                    renderNote = "【渲染失败】\(rendered)"
                 }
-                let renderedRows = JdPCList.parse(text: pcText)
-                // 只为续期而渲染时，渲染结果不能比直取差 —— 空了就保留原来的行。
-                if !renderedRows.isEmpty || pcRows.isEmpty {
-                    pcRows = renderedRows
-                    pcSource = "桌面渲染"
-                }
-            } else {
-                renderNote = "【渲染失败】\(rendered)"
+            } else if pcRows.isEmpty {
+                renderNote = "【渲染跳过】60 秒内刚开过页面"
             }
         }
         // 电脑版这一路到底看见了什么，全部写进「调试 · 抓取文件 → 电脑版列表」那一份，

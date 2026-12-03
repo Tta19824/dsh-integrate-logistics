@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 import UIKit
 
 struct PlatformsView: View {
@@ -359,7 +359,11 @@ struct PlatformRow: View {
 
             if platform == .jd {
                 if app.hasPcLogin(platform), let pcTime = app.pcLoginTime(platform) {
-                    Text("电脑版凭证 存于 \(pcTime.formatted(date: .numeric, time: .shortened))（\(app.pcCookieSize(platform)) 字节）")
+                    // 12 小时内续过就是「有效」；超过就说明该续没续上（打开 App 会自动试一次）。
+                    let renewAt = UserDefaults.standard.double(forKey: "jd_pc_renew_at")
+                    let fresh = Date().timeIntervalSince(pcTime) < 12 * 3600
+                        || (renewAt > 0 && Date().timeIntervalSince1970 - renewAt < 12 * 3600)
+                    Text("电脑版凭证 存于 \(pcTime.formatted(date: .numeric, time: .shortened))（\(app.pcCookieSize(platform)) 字节）· \(fresh ? "有效" : "待续期（打开 App 会自动续）")")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 } else if app.pcCookieSize(platform) > 0 {

@@ -325,11 +325,32 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 京东电脑版的凭证长时间没续期时，安静地开一次隐藏列表页。
+    /// 页面一开，服务端就会下发新的 `thor`（`WebOrderFetcher.refreshPcCookies` 会写回），
+    /// 这就是「两三天不点进 App，京东也不会轻易过期」的保活动作。
+    /// 不替换列表、不弹提示；12 小时 / 6 小时两道门槛在 `pcCookieNeedsRenewal()` 里。
+    func renewJdSessionIfStale() {
+        guard !isDisabled(.jd), hasPcLogin(.jd), busy == nil else { return }
+        guard OrderClient.pcCookieNeedsRenewal() else { return }
+        // 页面加载限频：刚刷过就别再开了
+        guard OrderClient.jdPageThrottle() else { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "jd_pc_renew_at")
+        guard let pcCookie = CookieStore.loadPc(for: .jd), pcCookie.contains("thor=") else { return }
+        Task { [weak self] in
+            _ = await WebOrderFetcher.shared.jdPCListRender(cookieHeader: pcCookie)
+            await MainActor.run {
+                self?.objectWillChange.send()
+            }
+        }
+    }
+
     /// 打开 App / 回到前台时，如果数据已经旧了就在后台刷一次：
     /// 用户看到的是「已经好的列表」，而不是等 7 秒的转圈。
     func autoRefreshIfStale(minutes: Int = 3) {
         if Date() < suppressAutoRefreshUntil { return }
         guard busy == nil else { return }
+        // 顺手给京东续个期：数据可能还新（这次不刷新），但凭证可能已经放了一整天。
+        renewJdSessionIfStale()
         let last = UserDefaults.standard.double(forKey: "last_refresh_at")
         let age = Date().timeIntervalSince1970 - last
         guard last == 0 || age > Double(minutes * 60) else { return }

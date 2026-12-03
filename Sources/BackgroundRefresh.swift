@@ -26,17 +26,29 @@ enum BackgroundRefresh {
 
     static func schedule() {
         let request = BGAppRefreshTaskRequest(identifier: taskID)
-        // 系统最早 30 分钟后可能给一次；实际时间由 iOS 决定
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
+        // 系统最早 30 分钟后可能给一次；实际时间由 iOS 决定。
+        // 加 0…15 分钟抖动：别让保活每天在同一分钟打卡，那不像人。
+        let jitter = Double(Int.random(in: 0...900))
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60 + jitter)
         try? BGTaskScheduler.shared.submit(request)
     }
 
     // MARK: - 后台跑一次（不依赖界面）
 
+    /// 判定「这个平台现在有没有可用的登录态」。
+    /// 京东 0.36.18 起只走电脑版（`thor`/`pin` 存在 `loadPc` 里），
+    /// 以前这里只看手机版 cookie，所以京东从来没进过后台刷新队列 ——
+    /// 用户两三天不打开 App，京东连一次续期机会都没有。
+    private static func hasSession(_ p: Platform) -> Bool {
+        if CookieStore.hasLogin(CookieStore.load(for: p), platform: p) { return true }
+        if p == .jd, let pc = CookieStore.loadPc(for: .jd), pc.contains("thor=") { return true }
+        return false
+    }
+
     static func runOnce() async {
         let disabled = Set(UserDefaults.standard.stringArray(forKey: "disabled_platforms") ?? [])
         let platforms = Platform.allCases.filter { p in
-            !disabled.contains(p.rawValue) && CookieStore.hasLogin(CookieStore.load(for: p), platform: p)
+            !disabled.contains(p.rawValue) && hasSession(p)
         }
         if !platforms.isEmpty {
             await withTaskGroup(of: Void.self) { group in
