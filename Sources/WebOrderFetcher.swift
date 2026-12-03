@@ -1243,6 +1243,7 @@ final class WebOrderFetcher: NSObject {
                     lastDetailDom = (try? await wv.evaluateJavaScript(Self.jdDetailDomJS)) as? String ?? ""
                 }
                 lastDetailDiag = diag.joined(separator: "·") + "·进了详情页"
+                await refreshPcCookies(from: cookieHeader)
                 return "200|\(lastHref)|\(best)"
             }
             // 有时页面把详情链接（带 PassKey）直接渲染在 DOM 里，只是没被点到。
@@ -1975,6 +1976,9 @@ final class WebOrderFetcher: NSObject {
         """
         let payload = (try? await wv.evaluateJavaScript(js)) as? String ?? ""
         if payload.isEmpty { return "ERR 空文档（state=\(state)）" }
+        // 页面这一趟可能已经被服务端续期（Set-Cookie 新的 thor），回写一下，
+        // 不然存的那份越放越旧 —— 这就是「拼多多/淘宝每次进来都更新登录态、京东不更新」的根因。
+        await refreshPcCookies(from: cookieHeader)
         if let data = payload.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let text = obj["t"] as? String, !text.isEmpty {
@@ -1986,6 +1990,39 @@ final class WebOrderFetcher: NSObject {
     private func shortURL(_ url: URL) -> String {
         let p = url.path.isEmpty ? "/" : url.path
         return "\(url.host ?? "")\(p)"
+    }
+
+    /// 京东电脑版：把 WebView 里刚被服务端续期过的 `thor` / `pin` 写回钥匙串。
+    /// 拼多多、淘宝每条路完事都会 `CookieStore.save(capture.cookieHeader, …)`，
+    /// 京东走电脑版后只取了正文、从来没回写，所以它的登录态是全 App 唯一「不会自动续」的。
+    private func refreshPcCookies(from stored: String) async {
+        guard !stored.isEmpty, stored.contains("thor=") else { return }
+        guard let fresh = await CookieStore.currentHeader(for: .jd) else { return }
+        var map: [String: String] = [:]
+        for pair in stored.split(separator: ";") {
+            let t = pair.trimmingCharacters(in: .whitespaces)
+            guard let eq = t.firstIndex(of: "=") else { continue }
+            map[String(t[..<eq])] = String(t[t.index(after: eq)...])
+        }
+        var changed = false
+        for name in ["thor", "pin"] {
+            guard let v = Self.cookieValue(name, in: fresh), !v.isEmpty, map[name] != v else { continue }
+            map[name] = v
+            changed = true
+        }
+        guard changed else { return }
+        let merged = map.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
+        CookieStore.savePc(merged, for: .jd)
+    }
+
+    private static func cookieValue(_ name: String, in header: String) -> String? {
+        for part in header.split(separator: ";") {
+            let t = part.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix(name + "=") {
+                return String(t.dropFirst(name.count + 1))
+            }
+        }
+        return nil
     }
 
     private func attach(_ wv: WKWebView) {

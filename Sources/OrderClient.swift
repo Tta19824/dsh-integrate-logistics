@@ -314,8 +314,18 @@ enum OrderClient {
         return v
     }
 
-    private static func jdPCRows(cookie: String) async -> PcResult {
-        let (status, html) = await JdDirect.fetchOrderListHTML(cookie: cookie)
+    /// 电脑版 cookie 太久没被服务端续期（超过 12 小时）就强制渲染一次列表页，
+    /// 借这次访问让服务端把 `thor` 换新（`refreshPcCookies`）。
+    /// 6 小时内试过就不再试，免得每次刷新都白多花两秒。
+    private static func pcCookieNeedsRenewal() -> Bool {
+        let now = Date().timeIntervalSince1970
+        let attempted = UserDefaults.standard.double(forKey: "jd_pc_renew_at")
+        guard now - attempted > 6 * 3600 else { return false }
+        guard let at = CookieStore.savedAtPc(for: .jd) else { return false }
+        return now - at.timeIntervalSince1970 > 12 * 3600
+    }
+
+    private static func jdPCRows(cookie: String) async -> PcResult {        let (status, html) = await JdDirect.fetchOrderListHTML(cookie: cookie)
         // HTML 直取到的老版页面里常带 `orderid=…&PassKey=…` 的详情链接，先捡一遍
         JdPCLinks.harvest(from: html)
         var pcRows = JdPCList.parse(html: html)
@@ -326,8 +336,13 @@ enum OrderClient {
         var pcImgs: [String] = []
         // 订单号 → 商品图（渲染 JS 从订单卡片里爬出来的），按下标对图会错位
         var pcPics: [String: String] = [:]
-        if pcRows.isEmpty {
-            // 直取没解析到：可能是 JS 渲染版或者被踢回登录页，让桌面槽渲染一遍再试
+        if pcRows.isEmpty || pcCookieNeedsRenewal() {
+            // 直取没解析到：可能是 JS 渲染版或者被踢回登录页，让桌面槽渲染一遍再试。
+            // 另外一种情况是「cookie 放太久没被服务端续期」—— 这时候就算直取成功了，
+            // 也借这次渲染让页面把 thor 换新（refreshPcCookies），否则迟早过期。
+            if pcRows.isEmpty == false {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "jd_pc_renew_at")
+            }
             let rendered = await WebOrderFetcher.shared.jdPCListRender(cookieHeader: cookie)
             if rendered.hasPrefix("200|") {
                 let body = String(rendered.dropFirst(4))
@@ -345,8 +360,12 @@ enum OrderClient {
                 } else {
                     pcText = body
                 }
-                pcRows = JdPCList.parse(text: pcText)
-                pcSource = "桌面渲染"
+                let renderedRows = JdPCList.parse(text: pcText)
+                // 只为续期而渲染时，渲染结果不能比直取差 —— 空了就保留原来的行。
+                if !renderedRows.isEmpty || pcRows.isEmpty {
+                    pcRows = renderedRows
+                    pcSource = "桌面渲染"
+                }
             } else {
                 renderNote = "【渲染失败】\(rendered)"
             }
